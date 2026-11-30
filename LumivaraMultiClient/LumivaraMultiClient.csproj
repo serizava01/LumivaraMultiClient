@@ -108,6 +108,9 @@
     <Compile Include="Form\MainForm.Designer.cs">
       <DependentUpon>MainForm.cs</DependentUpon>
     </Compile>
+    <Compile Include="Form\MainForm.UI.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="Form\MiniViewForm.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -115,6 +118,7 @@
     <Compile Include="Services\ConfigManager.cs" />
     <Compile Include="Services\HttpHelper.cs" />
     <Compile Include="Services\ScriptManager.cs" />
+    <Compile Include="Services\TrayManager.cs" />
     <Compile Include="Services\WebViewManager.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
@@ -148,7 +152,10 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="LumivaraMultiClient.ico" />
+    <Content Include="Scripts\card-inspect.js" />
     <Content Include="Scripts\ExportToLab.js" />
+    <Content Include="Scripts\market-search.js" />
+    <Content Include="Scripts\travel.js" />
     <Content Include="sync_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.ico" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

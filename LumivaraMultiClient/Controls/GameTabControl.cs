@@ -1,22 +1,20 @@
-﻿using System;
-using System.Diagnostics;
+﻿using LumivaraMultiClient.Models;
+using LumivaraMultiClient.Services;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.WinForms;
-using LumivaraMultiClient.Models;
-using LumivaraMultiClient.Services;
 
 namespace LumivaraMultiClient.Controls
 {
     public class GameTabControl : UserControl
     {
-        // =========================================================
-        // Public Properties & Events
-        // =========================================================
         public WebView2 WebView { get; private set; }
         public AccountProfile Profile { get; private set; }
         public TaskCompletionSource<bool> NavigationTcs { get; private set; }
@@ -32,31 +30,17 @@ namespace LumivaraMultiClient.Controls
             set { if (chkAutoRefresh != null) chkAutoRefresh.Checked = value; }
         }
 
+        private bool _isMuted = false;
         public bool IsMuted
         {
-            get
-            {
-                if (WebView != null && WebView.CoreWebView2 != null)
-                    return WebView.CoreWebView2.IsMuted;
-                return false;
-            }
+            get { return _isMuted; }
             set
             {
-                if (WebView != null && WebView.CoreWebView2 != null)
-                {
-                    try
-                    {
-                        WebView.CoreWebView2.IsMuted = value;
-                        UpdateMuteButton();
-                    }
-                    catch { }
-                }
+                _isMuted = value;
+                ApplyMuteToWebView();
             }
         }
 
-        // =========================================================
-        // Private Fields
-        // =========================================================
         private Panel topBar;
         private Button btnMute;
         private Button btnRefresh;
@@ -88,9 +72,6 @@ namespace LumivaraMultiClient.Controls
         private const int DiagnosticIntervalMilliseconds = 30000;
         private const int RefreshTimeoutMilliseconds = 180000;
 
-        // =========================================================
-        // Constructor
-        // =========================================================
         public GameTabControl(AccountProfile profile)
         {
             if (profile == null) throw new ArgumentNullException("profile");
@@ -99,9 +80,6 @@ namespace LumivaraMultiClient.Controls
             _ = InitGameAsync();
         }
 
-        // =========================================================
-        // Public Methods
-        // =========================================================
         public void SetActive(bool active)
         {
             if (isDisposed) return;
@@ -130,29 +108,18 @@ namespace LumivaraMultiClient.Controls
                 {
                     Uri uri;
                     if (Uri.TryCreate(url, UriKind.Absolute, out uri))
-                    {
                         WebView.Source = uri;
-                    }
                 }
                 catch { }
             }
         }
 
-        // =========================================================
-        // UI Initialization
-        // =========================================================
         private void InitializeComponents()
         {
             Dock = DockStyle.Fill;
             BackColor = Color.FromArgb(30, 30, 30);
 
-            topBar = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 32,
-                BackColor = Color.FromArgb(50, 50, 50),
-                Padding = new Padding(5, 0, 5, 0)
-            };
+            topBar = new Panel { Dock = DockStyle.Top, Height = 32, BackColor = Color.FromArgb(50, 50, 50), Padding = new Padding(5, 0, 5, 0) };
 
             lblTitle = new Label
             {
@@ -187,17 +154,11 @@ namespace LumivaraMultiClient.Controls
 
             Button btnMaximize = new Button { Text = "⛶", Width = 30, Height = 24, Dock = DockStyle.Right, FlatStyle = FlatStyle.Flat, ForeColor = Color.White, Cursor = Cursors.Hand };
             btnMaximize.FlatAppearance.BorderSize = 0;
-            btnMaximize.Click += (s, e) =>
-            {
-                if (ToggleMaximizeRequested != null) ToggleMaximizeRequested(Profile.ProfileId);
-            };
+            btnMaximize.Click += (s, e) => { ToggleMaximizeRequested?.Invoke(Profile.ProfileId); };
 
             Button btnClose = new Button { Text = "✕", Width = 30, Height = 24, Dock = DockStyle.Right, FlatStyle = FlatStyle.Flat, ForeColor = Color.White, Cursor = Cursors.Hand };
             btnClose.FlatAppearance.BorderSize = 0;
-            btnClose.Click += (s, e) =>
-            {
-                if (CloseRequested != null) CloseRequested(Profile.ProfileId);
-            };
+            btnClose.Click += (s, e) => { CloseRequested?.Invoke(Profile.ProfileId); };
 
             topBar.Controls.Add(lblTitle);
             topBar.Controls.Add(btnClose);
@@ -218,9 +179,6 @@ namespace LumivaraMultiClient.Controls
             diagnosticTimer.Tick += DiagnosticTimer_Tick;
         }
 
-        // =========================================================
-        // WebView Initialization
-        // =========================================================
         private async Task InitGameAsync()
         {
             if (isDisposed || WebView == null || isInitializing) return;
@@ -233,20 +191,11 @@ namespace LumivaraMultiClient.Controls
 
                 CoreWebView2 core = WebView.CoreWebView2;
 
-                // ผูก Events ครั้งเดียว (ไม่ต้อง unsubscribe ซ้ำ)
-                core.NavigationStarting -= WebView_NavigationStarting;
-                core.NavigationStarting += WebView_NavigationStarting;
+                core.NavigationStarting -= WebView_NavigationStarting; core.NavigationStarting += WebView_NavigationStarting;
+                core.NavigationCompleted -= WebView_NavigationCompleted; core.NavigationCompleted += WebView_NavigationCompleted;
+                core.ProcessFailed -= WebView_ProcessFailed; core.ProcessFailed += WebView_ProcessFailed;
+                core.SourceChanged -= Core_SourceChanged; core.SourceChanged += Core_SourceChanged;
 
-                core.NavigationCompleted -= WebView_NavigationCompleted;
-                core.NavigationCompleted += WebView_NavigationCompleted;
-
-                core.ProcessFailed -= WebView_ProcessFailed;
-                core.ProcessFailed += WebView_ProcessFailed;
-
-                core.SourceChanged -= Core_SourceChanged;
-                core.SourceChanged += Core_SourceChanged;
-
-                // สร้าง TCS ใหม่ก่อนเริ่ม Navigation
                 NavigationTcs = new TaskCompletionSource<bool>();
 
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(@"
@@ -278,11 +227,10 @@ namespace LumivaraMultiClient.Controls
                 if (diagnosticTimer != null && isActive) diagnosticTimer.Start();
 
                 if (!string.IsNullOrWhiteSpace(Profile.TargetUrl))
-                {
                     WebView.Source = new Uri(Profile.TargetUrl);
-                }
 
-                UpdateMuteButton();
+                await InjectQoLScriptsAsync();
+                ApplyMuteToWebView();
             }
             catch (Exception ex)
             {
@@ -290,17 +238,72 @@ namespace LumivaraMultiClient.Controls
             }
             finally { isInitializing = false; }
         }
+        private async Task InjectQoLScriptsAsync()
+        {
+            if (isDisposed || WebView == null || WebView.CoreWebView2 == null) return;
 
-        // =========================================================
-        // Navigation Events
-        // =========================================================
+            try
+            {
+                
+                await Task.Delay(2000);
+
+                string[] scripts = { "card-inspect.js", "market-search.js", "travel.js" };
+
+                foreach (string scriptName in scripts)
+                {
+                    string scriptPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Scripts", scriptName);
+                    if (!File.Exists(scriptPath))
+                    {
+                        WebViewManager.WriteDiagnosticLog(Profile.ProfileId, $"Script not found: {scriptName}");
+                        continue;
+                    }
+
+                    string script = File.ReadAllText(scriptPath);
+
+                   
+                    string checkScript = "typeof window.NC !== 'undefined' && window.NC.game && window.NC.game.player";
+                    string ready = await WebView.ExecuteScriptAsync(checkScript);
+
+                    if (ready == "true")
+                    {
+                        await WebView.ExecuteScriptAsync(script);
+                        WebViewManager.WriteDiagnosticLog(Profile.ProfileId, $"Injected: {scriptName}");
+                    }
+                    else
+                    {
+                        
+                        WebViewManager.WriteDiagnosticLog(Profile.ProfileId, $"NC not ready, retrying {scriptName}...");
+                        await Task.Delay(3000);
+                        await WebView.ExecuteScriptAsync(script);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                WebViewManager.WriteDiagnosticLog(Profile.ProfileId, "InjectQoLScripts error: " + ex.Message);
+            }
+        }
+      
+        private void ApplyMuteToWebView()
+        {
+            if (WebView != null && WebView.CoreWebView2 != null)
+            {
+                try
+                {
+                    WebView.CoreWebView2.IsMuted = _isMuted;
+                    UpdateMuteButton();
+                }
+                catch { }
+            }
+        }
+
         private void Core_SourceChanged(object sender, CoreWebView2SourceChangedEventArgs e)
         {
             if (isDisposed) return;
             try
             {
                 string newUrl = WebView.Source != null ? WebView.Source.ToString() : "";
-                if (UrlChanged != null) UrlChanged(Profile.ProfileId, newUrl);
+                UrlChanged?.Invoke(Profile.ProfileId, newUrl);
             }
             catch { }
         }
@@ -315,9 +318,7 @@ namespace LumivaraMultiClient.Controls
             if (isDisposed) return;
 
             if (NavigationTcs != null && !NavigationTcs.Task.IsCompleted)
-            {
                 NavigationTcs.TrySetResult(true);
-            }
 
             IsPageFullyLoaded = false;
             _ = MonitorPageLoadCompletionAsync();
@@ -329,9 +330,6 @@ namespace LumivaraMultiClient.Controls
             FinishRefresh();
         }
 
-        // =========================================================
-        // Page Load Monitor (รอให้ SSD หยุดวิ่ง)
-        // =========================================================
         private async Task MonitorPageLoadCompletionAsync()
         {
             if (isDisposed || WebView == null || WebView.CoreWebView2 == null) return;
@@ -356,7 +354,7 @@ namespace LumivaraMultiClient.Controls
                 int lastDomNodes = -1;
                 double lastResourceTime = -1;
                 int totalWaitSeconds = 0;
-                const int MaxWaitSeconds = 60; // เพิ่มเป็น 60 วิ
+                const int MaxWaitSeconds = 60;
 
                 while (!isDisposed && totalWaitSeconds < MaxWaitSeconds)
                 {
@@ -376,20 +374,16 @@ namespace LumivaraMultiClient.Controls
                             double resTime = ExtractDoubleFromJson(result, "lastResourceTime");
                             double nowTime = ExtractDoubleFromJson(result, "now");
 
-                            // ✅ เงื่อนไขใหม่: ถือว่าโหลดเสร็จเมื่อ:
-                            // 1. จำนวน Resource ไม่เปลี่ยน
-                            // 2. จำนวน DOM ไม่เปลี่ยน  
-                            // 3. ไม่มี Request ใหม่เข้ามาใน 2 วินาทีล่าสุด
                             bool resourceStable = (resCount == lastResourceCount);
                             bool domStable = (domCount == lastDomNodes);
-                            bool noRecentRequest = (nowTime - resTime) > 2000; // ไม่มี request ใน 2 วิ
+                            bool noRecentRequest = (nowTime - resTime) > 2000;
 
                             if (resourceStable && domStable && noRecentRequest)
                             {
                                 stableCount++;
                                 WriteRefreshLog($"Stable check {stableCount}/5 (no request for {((nowTime - resTime) / 1000):F1}s)");
 
-                                if (stableCount >= 5) // นิ่งติดกัน 5 วินาที
+                                if (stableCount >= 5)
                                 {
                                     IsPageFullyLoaded = true;
                                     WriteRefreshLog("Page fully loaded and stable (SSD idle).");
@@ -412,11 +406,10 @@ namespace LumivaraMultiClient.Controls
             catch { }
             finally
             {
-                IsPageFullyLoaded = true; // Fallback
+                IsPageFullyLoaded = true;
             }
         }
 
-        // Helper: ดึงค่าตัวเลขจาก JSON string
         private int ExtractIntFromJson(string json, string key)
         {
             try
@@ -431,6 +424,7 @@ namespace LumivaraMultiClient.Controls
             catch { }
             return -1;
         }
+
         private double ExtractDoubleFromJson(string json, string key)
         {
             try
@@ -446,14 +440,12 @@ namespace LumivaraMultiClient.Controls
             catch { }
             return 0;
         }
+
         private void WriteRefreshLog(string message)
         {
             WebViewManager.WriteDiagnosticLog(Profile.ProfileId, message);
         }
 
-        // =========================================================
-        // Refresh Logic
-        // =========================================================
         private void BtnRefresh_Click(object sender, EventArgs e) { TriggerRefresh("Manual button click"); }
 
         private void TriggerRefresh(string reason)
@@ -493,24 +485,18 @@ namespace LumivaraMultiClient.Controls
             if (!isDisposed && btnRefresh != null && !btnRefresh.IsDisposed) { btnRefresh.Enabled = true; btnRefresh.Text = "⟳"; }
         }
 
-        // =========================================================
-        // Mute Logic
-        // =========================================================
         private void BtnMute_Click(object sender, EventArgs e)
         {
-            if (isDisposed || WebView == null || WebView.CoreWebView2 == null) return;
-            try { WebView.CoreWebView2.IsMuted = !WebView.CoreWebView2.IsMuted; UpdateMuteButton(); } catch { }
+            if (isDisposed) return;
+            IsMuted = !IsMuted;
         }
 
         private void UpdateMuteButton()
         {
-            if (btnMute == null || WebView == null || WebView.CoreWebView2 == null) return;
-            try { btnMute.Text = WebView.CoreWebView2.IsMuted ? "🔇" : "🔊"; } catch { }
+            if (btnMute == null) return;
+            try { btnMute.Text = _isMuted ? "🔇" : "🔊"; } catch { }
         }
 
-        // =========================================================
-        // Diagnostics (Auto-Refresh based on FPS/Heap)
-        // =========================================================
         private async void DiagnosticTimer_Tick(object sender, EventArgs e)
         {
             if (isDisposed || isCollectingDiagnostic || WebView == null || WebView.IsDisposed || WebView.CoreWebView2 == null) return;
@@ -550,9 +536,6 @@ namespace LumivaraMultiClient.Controls
             catch { }
         }
 
-        // =========================================================
-        // Process Failed
-        // =========================================================
         private async void WebView_ProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
         {
             if (isDisposed) return;
@@ -562,9 +545,6 @@ namespace LumivaraMultiClient.Controls
                 try { TriggerRefresh("ProcessFailed auto-recovery"); } catch { }
         }
 
-        // =========================================================
-        // Dispose
-        // =========================================================
         protected override void Dispose(bool disposing)
         {
             if (isDisposed) { base.Dispose(disposing); return; }

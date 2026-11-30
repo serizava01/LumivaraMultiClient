@@ -98,13 +98,14 @@ namespace LumivaraMultiClient.Services
                 CoreWebView2 core = webView.CoreWebView2;
                 core.Settings.IsStatusBarEnabled = false;
                 core.Settings.AreDevToolsEnabled = false;
+
+                // ✅ ดักจับ window.open() → เปิดในเบราว์เซอร์ภายนอก
                 core.NewWindowRequested += (s, e) =>
                 {
                     e.Handled = true;
                     try
                     {
                         string url = e.Uri;
-                        // เปิดในเบราว์เซอร์ภายนอก (Chrome/Edge)
                         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                         {
                             FileName = url,
@@ -116,6 +117,7 @@ namespace LumivaraMultiClient.Services
                         WriteDiagnosticLog(profileId, "NewWindowRequested error: " + ex.Message);
                     }
                 };
+
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(
                     @"document.addEventListener('visibilitychange',
                         function(e){ e.stopImmediatePropagation(); }, true);
@@ -134,7 +136,6 @@ namespace LumivaraMultiClient.Services
                 WriteDiagnosticLog(profileId, "Initialization failed: " + ex);
                 throw;
             }
-
         }
 
         public static void SetMemoryNormal(WebView2 webView)

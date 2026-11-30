@@ -38,35 +38,14 @@ namespace LumivaraMultiClient.Forms
         private const int delayBetweenBatches = 3000;
 
         private int currentPage = 1;
-        private int maxClients = 2;
+        private int maxClients = 3;
         private bool isGlobalMute = false;
         private bool isLoadingClientCount = false;
         private bool isLoadingDiagnosticLog = false;
         private bool isHiddenToTray = false;
         private bool isClosingConfirmed = false;
 
-        // =========================================================
-        // UI CONTROLS
-        // =========================================================
-        private Panel headerPanel, footerPanel, sidebarPanel, contentPanel, dashboardScrollPanel;
-        private FlowLayoutPanel clientListPanel;
-        private TableLayoutPanel gridLayout;
-
-        private Label lblSelectedClient, lblRunningCount, lblPageInfo, lbURlnow;
-        private Button btnMuteAll, btnSyncScripts, btnHideToTray, btnWiki, btnUpdates, btnGithub, btnBuildtest, btnPrevPage, btnNextPage, btnLabExport;
-        private ComboBox nummonitor;
-        private CheckBox chkDiagnosticLog;
-
-        private NotifyIcon trayIcon;
-
-        // =========================================================
-        // COLOR PALETTE (Modern Dark)
-        // =========================================================
-        private readonly Color clrBg = Color.FromArgb(30, 30, 30);
-        private readonly Color clrPanel = Color.FromArgb(45, 45, 48);
-        private readonly Color clrHeader = Color.FromArgb(37, 37, 38);
-        private readonly Color clrText = Color.FromArgb(240, 240, 240);
-        private readonly Color clrAccent = Color.FromArgb(0, 122, 204);
+        private TrayManager _trayManager;
 
         // =========================================================
         // CONSTRUCTOR
@@ -79,7 +58,6 @@ namespace LumivaraMultiClient.Forms
                 InitializeMainUI();
                 InitializeTrayIcon();
 
-              
                 CreateClientList();
                 LoadConfigFromFile();
                 LoadSavedInstances();
@@ -92,120 +70,6 @@ namespace LumivaraMultiClient.Forms
                     "Startup Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Application.Exit();
             }
-        }
-
-        // =========================================================
-        // UI INITIALIZATION
-        // =========================================================
-        private void InitializeMainUI()
-        {
-            Text = "Online Web Browser - Dashboard";
-            Size = new Size(1400, 900);
-            MinimumSize = new Size(900, 600);
-            StartPosition = FormStartPosition.CenterScreen;
-            WindowState = FormWindowState.Maximized;
-            BackColor = clrBg;
-
-            // --- HEADER ---
-            headerPanel = new Panel { Dock = DockStyle.Top, Height = 45, BackColor = clrHeader, Padding = new Padding(10, 0, 10, 0) };
-            lblSelectedClient = new Label { Text = "ยังไม่ได้เลือก Client", AutoSize = true, Location = new Point(10, 14), Font = new Font("Segoe UI", 10f, FontStyle.Bold), ForeColor = clrAccent };
-            lblRunningCount = new Label { Text = "Running: 0", AutoSize = true, Location = new Point(190, 14), Font = new Font("Segoe UI", 9f), ForeColor = Color.Gray };
-            nummonitor = new ComboBox { Location = new Point(280, 11), Width = 80, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = clrPanel, ForeColor = clrText };
-            lbURlnow = new Label { Text = "URL: " + Url, AutoSize = true, Location = new Point(380, 14), Font = new Font("Segoe UI", 9f), ForeColor = Color.Gray };
-
-            btnPrevPage = new Button { Text = "<", Width = 30, Height = 25, Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(headerPanel.ClientSize.Width - 220, 10), FlatStyle = FlatStyle.Flat, ForeColor = clrText, BackColor = clrPanel, Cursor = Cursors.Hand };
-            btnPrevPage.FlatAppearance.BorderSize = 0;
-            btnPrevPage.Click += (s, e) => { if (currentPage > 1) { currentPage--; RelayoutClientGrid(); } };
-
-            lblPageInfo = new Label { Text = "Page 1", Width = 60, Height = 25, TextAlign = ContentAlignment.MiddleCenter, Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(headerPanel.ClientSize.Width - 190, 14), ForeColor = clrText };
-
-            btnNextPage = new Button { Text = ">", Width = 30, Height = 25, Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(headerPanel.ClientSize.Width - 130, 10), FlatStyle = FlatStyle.Flat, ForeColor = clrText, BackColor = clrPanel, Cursor = Cursors.Hand };
-            btnNextPage.FlatAppearance.BorderSize = 0;
-            btnNextPage.Click += (s, e) => { if (currentPage * ItemsPerPage < runningClients.Count) { currentPage++; RelayoutClientGrid(); } };
-
-            chkDiagnosticLog = new CheckBox { Text = "เก็บLog", AutoSize = false, Width = 85, Height = 25, TextAlign = ContentAlignment.MiddleRight, Checked = true, Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(headerPanel.ClientSize.Width - 95, 10), Font = new Font("Segoe UI", 9f), ForeColor = clrText, BackColor = Color.Transparent, Cursor = Cursors.Hand };
-            chkDiagnosticLog.CheckedChanged += ChkDiagnosticLog_CheckedChanged;
-
-            headerPanel.Controls.AddRange(new Control[] { lblSelectedClient, lblRunningCount, nummonitor, lbURlnow, btnPrevPage, lblPageInfo, btnNextPage, chkDiagnosticLog });
-
-            // --- FOOTER ---
-            footerPanel = new Panel { Dock = DockStyle.Bottom, Height = 50, BackColor = clrHeader, Padding = new Padding(10, 5, 10, 5) };
-
-            Button btnStartAll = new Button { Text = "▶ เปิดทั้งหมด", Width = 120, Height = 32, Location = new Point(10, 9), BackColor = clrAccent, ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-            btnStartAll.FlatAppearance.BorderSize = 0;
-            btnStartAll.Click += (s, e) => StartAllClients();
-
-            Button btnStopAll = new Button { Text = "⏹ ปิดทั้งหมด", Width = 120, Height = 32, Location = new Point(140, 9), BackColor = Color.FromArgb(204, 51, 51), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-            btnStopAll.FlatAppearance.BorderSize = 0;
-            btnStopAll.Click += (s, e) => StopAllClients();
-
-            btnMuteAll = new Button { Text = "🔊 ปิดเสียงทั้งหมด", Width = 140, Height = 32, Location = new Point(270, 9), BackColor = Color.FromArgb(70, 70, 70), ForeColor = clrText, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
-            btnMuteAll.FlatAppearance.BorderSize = 0;
-            btnMuteAll.Click += (s, e) => ToggleMuteAll();
-
-            footerPanel.Controls.AddRange(new Control[] { btnStartAll, btnStopAll, btnMuteAll });
-
-            // --- SIDEBAR ---
-            sidebarPanel = new Panel { Dock = DockStyle.Left, Width = 220, BackColor = clrPanel };
-            Label lblClients = new Label { Text = "CLIENTS", Dock = DockStyle.Top, Height = 45, Padding = new Padding(15, 15, 0, 0), Font = new Font("Segoe UI", 10f, FontStyle.Bold), ForeColor = Color.Gray, BackColor = clrPanel };
-            clientListPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(5), BackColor = clrPanel };
-           
-            Panel bottomButtonPanel = new Panel
-            {
-                Dock = DockStyle.Bottom,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                BackColor = clrPanel,
-                Padding = new Padding(10),
-                AutoScroll = true,
-            };
-            btnHideToTray = CreateSidebarButton("ซ่อนไป Tray"); btnHideToTray.Click += delegate { HideToSystemTray(); };
-            btnWiki = CreateSidebarButton("Wiki"); btnWiki.Click += delegate { LinkStart(urlWiki); };
-            btnUpdates = CreateSidebarButton("Update"); btnUpdates.Click += delegate { LinkStart(urlChangelog); };
-            btnGithub = CreateSidebarButton("GitHub"); btnGithub.Click += delegate { LinkStart("https://github.com/serizava01"); };
-            btnBuildtest = CreateSidebarButton("BuildTest"); btnBuildtest.Click += delegate { LinkStart(urlBuildTest); };
-            btnLabExport = CreateSidebarButton("🔬 ส่งบิลด์เข้า Lab"); btnLabExport.Click += delegate { ExportBuildToLab(); };
-            btnSyncScripts = CreateSidebarButton("🔄 ซิงค์สคริปต์"); btnSyncScripts.Click += async delegate { btnSyncScripts.Enabled = false; btnSyncScripts.Text = "🔄 กำลังซิงค์..."; var result = await ScriptManager.SyncScriptsAsync(); btnSyncScripts.Enabled = true; btnSyncScripts.Text = "🔄 ซิงค์สคริปต์"; if (result.IsSuccess) { MessageBox.Show($"ซิงค์เสร็จสิ้น!\n\n" + $"โหลดใหม่: {result.Downloaded}\n" + $"ข้าม (มีอยู่แล้ว): {result.Skipped}\n" + $"ล้มเหลว: {result.Failed}", "สำเร็จ", MessageBoxButtons.OK, MessageBoxIcon.Information); }  else { MessageBox.Show("ซิงค์ล้มเหลว: " + result.Error, "ผิดพลาด", MessageBoxButtons.OK, MessageBoxIcon.Error);}};
-            bottomButtonPanel.Controls.AddRange(new Control[] { btnHideToTray, btnWiki, btnUpdates, btnBuildtest, btnLabExport, btnGithub, btnSyncScripts });
-            sidebarPanel.Controls.AddRange(new Control[] { clientListPanel, bottomButtonPanel, lblClients });
-
-            // --- DASHBOARD ---
-            contentPanel = new Panel { Dock = DockStyle.Fill, BackColor = clrBg, Padding = new Padding(5) };
-            dashboardScrollPanel = new Panel { Dock = DockStyle.Fill, AutoScroll = false, BackColor = clrBg };
-            contentPanel.Controls.Add(dashboardScrollPanel);
-
-            gridLayout = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = false, ColumnCount = 0, RowCount = 0, BackColor = clrBg, Padding = new Padding(0) };
-            dashboardScrollPanel.Controls.Add(gridLayout);
-            dashboardScrollPanel.Resize += (s, e) => RelayoutClientGrid();
-
-            Controls.Add(contentPanel);
-            Controls.Add(sidebarPanel);
-            Controls.Add(footerPanel);
-            Controls.Add(headerPanel);
-
-            Resize += (s, e) => RelayoutClientGrid();
-        }
-
-        private Button CreateSidebarButton(string text)
-        {
-            Button button = new Button
-            {
-                Text = text,
-                Dock = DockStyle.Top,
-                Height = 35,
-                FlatStyle = FlatStyle.Flat,
-                ForeColor = Color.White,
-                BackColor = Color.FromArgb(55, 55, 55),
-                Cursor = Cursors.Hand,
-                TextAlign = ContentAlignment.MiddleLeft,
-                Padding = new Padding(10, 0, 0, 0),
-                Font = new Font("Segoe UI", 9f),
-                Margin = new Padding(0, 0, 0, 5)
-            };
-            button.FlatAppearance.BorderSize = 0;
-            button.FlatAppearance.MouseOverBackColor = clrAccent;
-            button.FlatAppearance.MouseDownBackColor = Color.FromArgb(0, 90, 158);
-            return button;
         }
 
         // =========================================================
@@ -750,11 +614,6 @@ namespace LumivaraMultiClient.Forms
         // =========================================================
         private void InitializeTrayIcon()
         {
-            var trayMenu = new ContextMenuStrip();
-            var showMenuItem = new ToolStripMenuItem("แสดงหน้าต่างเกม"); showMenuItem.Click += delegate { ShowFromSystemTray(); };
-            var exitMenuItem = new ToolStripMenuItem("ปิดโปรแกรมทั้งหมด"); exitMenuItem.Click += delegate { ExitApplication(); };
-            trayMenu.Items.AddRange(new ToolStripItem[] { showMenuItem, exitMenuItem });
-
             Icon appIcon = null;
             try
             {
@@ -766,23 +625,31 @@ namespace LumivaraMultiClient.Forms
             if (appIcon == null) appIcon = SystemIcons.Application;
             Icon = appIcon;
 
-            trayIcon = new NotifyIcon { Text = "Online Web Browser", Icon = appIcon, ContextMenuStrip = trayMenu, Visible = false };
-            trayIcon.DoubleClick += delegate { ShowFromSystemTray(); };
+            _trayManager = new TrayManager(appIcon, "Online Web Browser");
+            _trayManager.ShowRequested += ShowFromSystemTray;
+            _trayManager.ExitRequested += ExitApplication;
         }
 
         private void HideToSystemTray()
         {
-            if (trayIcon == null) return;
-            isHiddenToTray = true; trayIcon.Visible = true; Hide(); UpdateAllClientsActiveState();
-            trayIcon.ShowBalloonTip(2000, "Online Web Browser", "โปรแกรมกำลังทำงานอยู่เบื้องหลัง", ToolTipIcon.Info);
+            if (_trayManager == null) return;
+            isHiddenToTray = true;
+            _trayManager.Show();
+            Hide();
+            UpdateAllClientsActiveState();
         }
 
         private void ShowFromSystemTray()
         {
-            if (trayIcon == null) return;
-            isHiddenToTray = false; Show(); WindowState = FormWindowState.Normal;
-            BringToFront(); Activate(); trayIcon.Visible = false;
-            UpdateAllClientsActiveState(); RelayoutClientGrid();
+            if (_trayManager == null) return;
+            isHiddenToTray = false;
+            Show();
+            WindowState = FormWindowState.Normal;
+            BringToFront();
+            Activate();
+            _trayManager.Hide();
+            UpdateAllClientsActiveState();
+            RelayoutClientGrid();
         }
 
         private void CloseAllClients()
@@ -798,8 +665,10 @@ namespace LumivaraMultiClient.Forms
 
         private void ExitApplication()
         {
-            isClosingConfirmed = true; SaveConfig(); CloseAllClients();
-            if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); trayIcon = null; }
+            isClosingConfirmed = true;
+            SaveConfig();
+            CloseAllClients();
+            _trayManager?.Dispose();
             Application.Exit();
         }
 
@@ -810,8 +679,9 @@ namespace LumivaraMultiClient.Forms
                 DialogResult r = MessageBox.Show($"มี Client กำลังรันอยู่ {runningClients.Count} จอ\n\nต้องการปิดโปรแกรมทั้งหมดหรือไม่?", "ยืนยันปิดโปรแกรม", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (r != DialogResult.Yes) { e.Cancel = true; return; }
             }
-            SaveConfig(); CloseAllClients();
-            if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); trayIcon = null; }
+            SaveConfig();
+            CloseAllClients();
+            _trayManager?.Dispose();
             base.OnFormClosing(e);
         }
 
@@ -821,15 +691,12 @@ namespace LumivaraMultiClient.Forms
             try { Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true }); }
             catch (Exception ex) { MessageBox.Show("ไม่สามารถเปิดเบราว์เซอร์ได้: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error); }
         }
+
         private void LoadSavedInstances()
         {
-            // อัปเดต UI ให้แสดงชื่อ Client ที่โหลดมาจาก config
             foreach (var pair in profiles) RefreshClientItemUI(pair.Value);
-
-            // สร้างรายการ Client ใหม่ตาม maxClients
             RebuildClientList();
 
-            // เปิด Client ที่เคยรัน
             var activeProfiles = _pendingActiveProfiles ?? new List<string>();
             if (activeProfiles.Count == 0) activeProfiles.Add("Online_Web_Browser1");
 
@@ -838,6 +705,7 @@ namespace LumivaraMultiClient.Forms
 
             SaveConfig();
         }
+
         private void LoadConfigFromFile()
         {
             ConfigManager.Load(profiles, out int savedMax, out bool savedLog, out bool savedMute, out List<string> activeProfiles);
@@ -846,7 +714,6 @@ namespace LumivaraMultiClient.Forms
             isGlobalMute = savedMute;
             WebViewManager.DiagnosticLoggingEnabled = savedLog;
 
-            // อัปเดต UI ตามค่าที่โหลดได้
             InitializeClientCountSelector();
             SetClientCountComboValue();
 
@@ -855,28 +722,24 @@ namespace LumivaraMultiClient.Forms
             isLoadingDiagnosticLog = false;
 
             UpdateMuteUI();
-
-            // เก็บ active profiles ไว้ให้ LoadSavedInstances ใช้
             _pendingActiveProfiles = activeProfiles;
         }
+
         private async void ExportBuildToLab()
         {
             if (string.IsNullOrEmpty(selectedProfileId) || !runningClients.ContainsKey(selectedProfileId))
             {
-                MessageBox.Show("กรุณาเลือก Client ที่กำลังเปิดอยู่ก่อนครับ", "ไม่ได้เลือก Client",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("กรุณาเลือก Client ที่กำลังเปิดอยู่ก่อนครับ", "ไม่ได้เลือก Client", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             GameTabControl gc = runningClients[selectedProfileId];
             if (gc == null || gc.WebView == null || gc.WebView.CoreWebView2 == null)
             {
-                MessageBox.Show("Client นี้ยังโหลดไม่เสร็จ หรือไม่พร้อมใช้งาน", "ไม่พร้อม",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Client นี้ยังโหลดไม่เสร็จ หรือไม่พร้อมใช้งาน", "ไม่พร้อม", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
-            // ✅ ใช้ ScriptManager แทน
             string script = await ScriptManager.LoadScriptAsync("ExportToLab.js");
 
             if (string.IsNullOrEmpty(script))
@@ -896,14 +759,10 @@ namespace LumivaraMultiClient.Forms
             }
             catch (Exception ex)
             {
-                MessageBox.Show("เกิดข้อผิดพลาดในการรันสคริปต์: " + ex.Message, "Error",
-                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("เกิดข้อผิดพลาดในการรันสคริปต์: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
-        private void MainForm_Load(object sender, EventArgs e)
-        {
 
-
-        }
+        private void MainForm_Load(object sender, EventArgs e) { }
     }
 }

@@ -1,7 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Text;
 using LumivaraMultiClient.Models;
 
@@ -12,10 +11,10 @@ namespace LumivaraMultiClient.Services
         public static string BaseDataPath = WebViewManager.BaseDataPath;
         public static string ConfigFilePath => Path.Combine(BaseDataPath, "config.txt");
 
-        // =========================================================
-        // SAVE
-        // =========================================================
-        public static void Save(int maxClients, bool diagnosticLog, bool isGlobalMute, Dictionary<string, AccountProfile> profiles, Dictionary<string, Controls.GameTabControl> runningClients, string defaultUrl)  
+        public static void Save(int maxClients, bool diagnosticLog, bool isGlobalMute,
+                                Dictionary<string, AccountProfile> profiles,
+                                Dictionary<string, Controls.GameTabControl> runningClients,
+                                string defaultUrl)
         {
             try
             {
@@ -26,7 +25,6 @@ namespace LumivaraMultiClient.Services
                 configLines.Add("DiagnosticLogging=" + diagnosticLog);
                 configLines.Add("isGlobalMute=" + isGlobalMute);
 
-                // Save modified profiles
                 foreach (var p in profiles.Values)
                 {
                     if (p == null) continue;
@@ -44,11 +42,9 @@ namespace LumivaraMultiClient.Services
                     configLines.Add($"Profile={p.ProfileId}|{p.Title}|{p.TargetUrl}");
                 }
 
-                // Save running clients
                 foreach (var id in runningClients.Keys)
                     configLines.Add("Running=" + id);
 
-                // Write atomic
                 string tempPath = ConfigFilePath + ".tmp";
                 File.WriteAllLines(tempPath, configLines.ToArray(), Encoding.UTF8);
                 if (File.Exists(ConfigFilePath)) File.Delete(ConfigFilePath);
@@ -57,9 +53,6 @@ namespace LumivaraMultiClient.Services
             catch { }
         }
 
-        // =========================================================
-        // LOAD
-        // =========================================================
         public static void Load(Dictionary<string, AccountProfile> profiles,
                                 out int maxClients, out bool diagnosticLog, out bool isGlobalMute,
                                 out List<string> activeProfiles)
