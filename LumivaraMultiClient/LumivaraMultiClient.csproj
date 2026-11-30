@@ -80,6 +80,7 @@
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="Models\AccountProfile.cs" />
+    <Compile Include="Services\ConfigManager.cs" />
     <Compile Include="Services\WebViewManager.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
@@ -113,6 +114,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="LumivaraMultiClient.ico" />
+    <Content Include="Scripts\ExportToLab.js" />
     <Content Include="sync_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.ico" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
