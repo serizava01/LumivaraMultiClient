@@ -38,7 +38,7 @@ namespace LumivaraMultiClient.Forms
         private const int delayBetweenBatches = 3000;
 
         private int currentPage = 1;
-        private int maxClients = 3;
+        private int maxClients = 2;
         private bool isGlobalMute = false;
         private bool isLoadingClientCount = false;
         private bool isLoadingDiagnosticLog = false;
@@ -53,7 +53,7 @@ namespace LumivaraMultiClient.Forms
         private TableLayoutPanel gridLayout;
 
         private Label lblSelectedClient, lblRunningCount, lblPageInfo, lbURlnow;
-        private Button btnMuteAll, btnHideToTray, btnWiki, btnUpdates, btnGithub, btnBuildtest, btnPrevPage, btnNextPage, btnLabExport;
+        private Button btnMuteAll, btnSyncScripts, btnHideToTray, btnWiki, btnUpdates, btnGithub, btnBuildtest, btnPrevPage, btnNextPage, btnLabExport;
         private ComboBox nummonitor;
         private CheckBox chkDiagnosticLog;
 
@@ -149,7 +149,7 @@ namespace LumivaraMultiClient.Forms
             sidebarPanel = new Panel { Dock = DockStyle.Left, Width = 220, BackColor = clrPanel };
             Label lblClients = new Label { Text = "CLIENTS", Dock = DockStyle.Top, Height = 45, Padding = new Padding(15, 15, 0, 0), Font = new Font("Segoe UI", 10f, FontStyle.Bold), ForeColor = Color.Gray, BackColor = clrPanel };
             clientListPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(5), BackColor = clrPanel };
-
+           
             Panel bottomButtonPanel = new Panel
             {
                 Dock = DockStyle.Bottom,
@@ -165,8 +165,8 @@ namespace LumivaraMultiClient.Forms
             btnGithub = CreateSidebarButton("GitHub"); btnGithub.Click += delegate { LinkStart("https://github.com/serizava01"); };
             btnBuildtest = CreateSidebarButton("BuildTest"); btnBuildtest.Click += delegate { LinkStart(urlBuildTest); };
             btnLabExport = CreateSidebarButton("🔬 ส่งบิลด์เข้า Lab"); btnLabExport.Click += delegate { ExportBuildToLab(); };
-
-            bottomButtonPanel.Controls.AddRange(new Control[] { btnHideToTray, btnWiki, btnUpdates, btnBuildtest, btnLabExport, btnGithub });
+            btnSyncScripts = CreateSidebarButton("🔄 ซิงค์สคริปต์"); btnSyncScripts.Click += async delegate { btnSyncScripts.Enabled = false; btnSyncScripts.Text = "🔄 กำลังซิงค์..."; var result = await ScriptManager.SyncScriptsAsync(); btnSyncScripts.Enabled = true; btnSyncScripts.Text = "🔄 ซิงค์สคริปต์"; if (result.IsSuccess) { MessageBox.Show($"ซิงค์เสร็จสิ้น!\n\n" + $"โหลดใหม่: {result.Downloaded}\n" + $"ข้าม (มีอยู่แล้ว): {result.Skipped}\n" + $"ล้มเหลว: {result.Failed}", "สำเร็จ", MessageBoxButtons.OK, MessageBoxIcon.Information); }  else { MessageBox.Show("ซิงค์ล้มเหลว: " + result.Error, "ผิดพลาด", MessageBoxButtons.OK, MessageBoxIcon.Error);}};
+            bottomButtonPanel.Controls.AddRange(new Control[] { btnHideToTray, btnWiki, btnUpdates, btnBuildtest, btnLabExport, btnGithub, btnSyncScripts });
             sidebarPanel.Controls.AddRange(new Control[] { clientListPanel, bottomButtonPanel, lblClients });
 
             // --- DASHBOARD ---
@@ -859,36 +859,45 @@ namespace LumivaraMultiClient.Forms
             // เก็บ active profiles ไว้ให้ LoadSavedInstances ใช้
             _pendingActiveProfiles = activeProfiles;
         }
-        private void ExportBuildToLab()
+        private async void ExportBuildToLab()
         {
             if (string.IsNullOrEmpty(selectedProfileId) || !runningClients.ContainsKey(selectedProfileId))
             {
-                MessageBox.Show("กรุณาเลือก Client ที่กำลังเปิดอยู่ก่อนครับ", "ไม่ได้เลือก Client", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("กรุณาเลือก Client ที่กำลังเปิดอยู่ก่อนครับ", "ไม่ได้เลือก Client",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             GameTabControl gc = runningClients[selectedProfileId];
             if (gc == null || gc.WebView == null || gc.WebView.CoreWebView2 == null)
             {
-                MessageBox.Show("Client นี้ยังโหลดไม่เสร็จ หรือไม่พร้อมใช้งาน", "ไม่พร้อม", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Client นี้ยังโหลดไม่เสร็จ หรือไม่พร้อมใช้งาน", "ไม่พร้อม",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            // ✅ ใช้ ScriptManager แทน
+            string script = await ScriptManager.LoadScriptAsync("ExportToLab.js");
+
+            if (string.IsNullOrEmpty(script))
+            {
+                MessageBox.Show(
+                    "ไม่พบไฟล์สคริปต์ ExportToLab.js\n\n" +
+                    "กรุณาตรวจสอบ:\n" +
+                    "1. มีไฟล์ Scripts/ExportToLab.js ในโฟลเดอร์โปรแกรม\n" +
+                    "2. หรือเชื่อมต่ออินเทอร์เน็ตเพื่อให้โปรแกรมโหลดจาก GitHub",
+                    "ไม่พบสคริปต์", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
             try
             {
-                string jsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Scripts", "ExportToLab.js");
-                if (!File.Exists(jsPath))
-                {
-                    MessageBox.Show("ไม่พบไฟล์ Scripts/ExportToLab.js\n\nกรุณา Copy ไฟล์ไปที่ Output Directory", "ไม่พบไฟล์", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return;
-                }
-
-                string script = File.ReadAllText(jsPath);
                 _ = gc.WebView.ExecuteScriptAsync(script);
             }
             catch (Exception ex)
             {
-                MessageBox.Show("เกิดข้อผิดพลาด: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("เกิดข้อผิดพลาดในการรันสคริปต์: " + ex.Message, "Error",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
         private void MainForm_Load(object sender, EventArgs e)
