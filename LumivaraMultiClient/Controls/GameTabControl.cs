@@ -1,4 +1,4 @@
-using LumivaraMultiClient.Forms;
+﻿using LumivaraMultiClient.Forms;
 using LumivaraMultiClient.Models;
 using LumivaraMultiClient.Services;
 using Microsoft.Web.WebView2.Core;
@@ -445,10 +445,10 @@ namespace LumivaraMultiClient.Controls
         // =========================================================
         // QoL Script Injection
         // =========================================================
-        private async Task InjectQoLScriptsAsync()
+        private async Task InjectQoLScriptsAsync(bool forceAll = false)
         {
             if (isDisposed || WebView == null || WebView.CoreWebView2 == null) return;
-            if (!QoLEnabled) return;
+            if (!forceAll && !QoLEnabled) return;
 
             try
             {
@@ -471,16 +471,19 @@ namespace LumivaraMultiClient.Controls
                     string script = File.ReadAllText(scriptPath);
                     string flagName = $"window.__qol_{scriptName.Replace(".js", "").Replace("-", "_")}_installed";
 
-                    string alreadyInstalled = await WebView.ExecuteScriptAsync($"Boolean({flagName} && window.AutoFarm)");
-                    if (alreadyInstalled == "true" && scriptName == "auto-farm.js")
+                    if (scriptName == "auto-farm.js")
                     {
-                        WriteRefreshLog($"QoL inject: '{scriptName}' already installed");
-                        continue;
+                        string hasAutoFarm = await WebView.ExecuteScriptAsync("typeof window.AutoFarm !== 'undefined'");
+                        if (hasAutoFarm == "true") continue;
+                    }
+                    else
+                    {
+                        string alreadyInstalled = await WebView.ExecuteScriptAsync($"typeof {flagName} !== 'undefined'");
+                        if (alreadyInstalled == "true") continue;
                     }
 
                     await WebView.ExecuteScriptAsync(script);
                     await WebView.ExecuteScriptAsync($"{flagName} = true;");
-
                     WriteRefreshLog($"QoL inject: '{scriptName}' injected");
                 }
 
@@ -508,7 +511,7 @@ namespace LumivaraMultiClient.Controls
                 try
                 {
                     string check = await WebView.ExecuteScriptAsync(
-                        "(typeof window.NC !== 'undefined' && window.NC.game && window.NC.game.player) || document.querySelector('#sq') ? 'ready' : 'waiting'");
+                        "(document.querySelector('button.mbtn[data-panel=\"bigmap\"]') || document.querySelector('.cframe') || (typeof window.NC !== 'undefined' && window.NC.game)) ? 'ready' : 'waiting'");
                     if (check == "\"ready\"" || check == "ready")
                         return true;
                 }
@@ -842,8 +845,7 @@ namespace LumivaraMultiClient.Controls
                 return;
             }
 
-            // ฉีดสคริปต์ให้ชัวร์ก่อนเปิดหน้าต่างตั้งค่า
-            await InjectQoLScriptsAsync();
+            await InjectQoLScriptsAsync(forceAll: true);
 
             Form ownerForm = this.FindForm();
             using (var dialog = new AutoFarmSettingsForm(this))
@@ -864,25 +866,23 @@ namespace LumivaraMultiClient.Controls
 
             try
             {
-                string escapedMap = (mapName ?? "Pumpkin Patch").Replace("\\", "\\\\").Replace("'", "\\'");
+                string escapedMap = (mapName ?? "ไร่ฟักทอง").Replace("\\", "\\\\").Replace("'", "\\'");
                 string script = $@"
                     if (window.AutoFarm) {{
                         window.AutoFarm.setConfig({{
                             sellAtWeightPct: {sellWeight},
-                            repairAtDurabilityPct: {repairDur}
+                            repairAtDurabilityPct: {repairDur},
+                            requirePotions: false,
+                            skipHpManaCheck: true
                         }});
+                        window.AutoFarm.start('{escapedMap}');
                     }}";
 
-                string result = await WebView.ExecuteScriptAsync(
-                    script + " window.AutoFarm ? window.AutoFarm.start('" + escapedMap + "') : false;");
-
-                if (result != "true")
-                    throw new InvalidOperationException("AutoFarm ยังไม่พร้อมใช้งาน หรือไม่พบข้อมูลแมพ กรุณาสแกนแมพก่อนเริ่ม");
-
+                await WebView.ExecuteScriptAsync(script);
                 isAutoFarmRunning = true;
                 btnAutoFarm.Text = "⏹ หยุด Farm";
                 btnAutoFarm.BackColor = Color.FromArgb(204, 51, 51);
-                WriteRefreshLog($"AutoFarm started: {mapName} (sell@{sellWeight}%, repair@{repairDur}%)");
+                WriteRefreshLog($"AutoFarm started: {mapName} (sell@{sellWeight}%, repair@{repairDur}%, no-potion)");
             }
             catch (Exception ex)
             {
@@ -898,6 +898,8 @@ namespace LumivaraMultiClient.Controls
 
             try
             {
+                await InjectQoLScriptsAsync(forceAll: true);
+
                 string raw = await WebView.ExecuteScriptAsync(
                     "window.AutoFarm ? JSON.stringify(await window.AutoFarm.scanMaps()) : '[]'");
 
