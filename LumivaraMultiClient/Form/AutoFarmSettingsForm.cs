@@ -1,6 +1,9 @@
-﻿using System;
+﻿using LumivaraMultiClient.Controls;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -12,8 +15,10 @@ namespace LumivaraMultiClient.Forms
         public int SellAtWeightPct { get; private set; } = 70;
         public int RepairAtDurabilityPct { get; private set; } = 20;
 
+        private readonly GameTabControl targetClient;
         private ListBox lstMaps;
         private TextBox txtSearch;
+        private CheckBox chkOnlyFarmable;
         private NumericUpDown numSellWeight;
         private NumericUpDown numRepairDur;
         private Button btnStart;
@@ -28,19 +33,25 @@ namespace LumivaraMultiClient.Forms
             public string Region { get; set; }
             public int? Level { get; set; }
             public string Fit { get; set; }
+            public bool CanFarm { get; set; } = true;
+            public bool InWiki { get; set; }
 
             public override string ToString()
             {
                 string lv = Level.HasValue ? $" Lv.{Level}" : "";
                 string fitTxt = Fit == "fit" ? " ✅" : Fit == "hard" ? " ⚠️" : Fit == "easy" ? " 💤" : "";
-                return $"[{Region}]{lv} {Name}{fitTxt}";
+                string wikiTxt = InWiki ? " [Wiki]" : "";
+                string farmTxt = CanFarm ? "" : " (ไปไม่ได้)";
+                return $"[{Region}]{lv} {Name}{fitTxt}{wikiTxt}{farmTxt}";
             }
         }
 
-        public AutoFarmSettingsForm()
+        public AutoFarmSettingsForm(GameTabControl clientControl = null)
         {
-            Text = "🌾 Auto Farm Settings";
-            Size = new Size(500, 550);
+            targetClient = clientControl;
+
+            Text = "🌾 Auto Farm Settings (ไม่ใช้ยา)";
+            Size = new Size(520, 580);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -51,14 +62,21 @@ namespace LumivaraMultiClient.Forms
 
             // Search
             Label lblSearch = new Label { Text = "🔍 ค้นหาแมพ:", Location = new Point(15, 15), AutoSize = true, ForeColor = Color.LightGray };
-            txtSearch = new TextBox { Location = new Point(120, 12), Width = 250, BackColor = Color.FromArgb(55, 55, 58), ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
+            txtSearch = new TextBox
+            {
+                Location = new Point(115, 12),
+                Width = 270,
+                BackColor = Color.FromArgb(55, 55, 58),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
             txtSearch.TextChanged += (s, e) => FilterMaps();
 
             btnScan = new Button
             {
                 Text = "🔄 สแกนแมพ",
-                Location = new Point(380, 11),
-                Width = 95,
+                Location = new Point(395, 11),
+                Width = 100,
                 Height = 25,
                 BackColor = Color.FromArgb(0, 122, 204),
                 ForeColor = Color.White,
@@ -66,35 +84,46 @@ namespace LumivaraMultiClient.Forms
             };
             btnScan.Click += async (s, e) => await ScanMapsAsync();
 
+            // Filter only farmable
+            chkOnlyFarmable = new CheckBox
+            {
+                Text = "แสดงเฉพาะแมพที่ไปฟาร์มได้",
+                Location = new Point(115, 42),
+                AutoSize = true,
+                ForeColor = Color.LightGreen,
+                Checked = false
+            };
+            chkOnlyFarmable.CheckedChanged += (s, e) => FilterMaps();
+
             // Map List
-            Label lblMaps = new Label { Text = "📍 เลือกแมพ:", Location = new Point(15, 50), AutoSize = true, ForeColor = Color.LightGray };
+            Label lblMaps = new Label { Text = "📍 เลือกแมพ:", Location = new Point(15, 70), AutoSize = true, ForeColor = Color.LightGray };
             lstMaps = new ListBox
             {
-                Location = new Point(15, 75),
-                Width = 460,
-                Height = 250,
+                Location = new Point(15, 95),
+                Width = 480,
+                Height = 255,
                 BackColor = Color.FromArgb(45, 45, 48),
                 ForeColor = Color.White,
                 BorderStyle = BorderStyle.FixedSingle
             };
 
             // Sell Weight
-            Label lblSell = new Label { Text = "💰 ขายเมื่อน้ำหนัก:", Location = new Point(15, 340), AutoSize = true, ForeColor = Color.LightGray };
-            numSellWeight = new NumericUpDown { Location = new Point(180, 337), Width = 60, Value = 70, Minimum = 30, Maximum = 95, BackColor = Color.FromArgb(55, 55, 58), ForeColor = Color.White };
-            Label lblSellPct = new Label { Text = "%", Location = new Point(245, 340), AutoSize = true, ForeColor = Color.LightGray };
+            Label lblSell = new Label { Text = "💰 ขายเมื่อน้ำหนัก:", Location = new Point(15, 365), AutoSize = true, ForeColor = Color.LightGray };
+            numSellWeight = new NumericUpDown { Location = new Point(180, 362), Width = 60, Value = 70, Minimum = 30, Maximum = 95, BackColor = Color.FromArgb(55, 55, 58), ForeColor = Color.White };
+            Label lblSellPct = new Label { Text = "%", Location = new Point(245, 365), AutoSize = true, ForeColor = Color.LightGray };
 
             // Repair Durability
-            Label lblRepair = new Label { Text = "🔧 ซ่อมเมื่อความทนทาน:", Location = new Point(15, 375), AutoSize = true, ForeColor = Color.LightGray };
-            numRepairDur = new NumericUpDown { Location = new Point(180, 372), Width = 60, Value = 20, Minimum = 5, Maximum = 50, BackColor = Color.FromArgb(55, 55, 58), ForeColor = Color.White };
-            Label lblRepairPct = new Label { Text = "%", Location = new Point(245, 375), AutoSize = true, ForeColor = Color.LightGray };
+            Label lblRepair = new Label { Text = "🔧 ซ่อมเมื่อความทนทาน:", Location = new Point(15, 400), AutoSize = true, ForeColor = Color.LightGray };
+            numRepairDur = new NumericUpDown { Location = new Point(180, 397), Width = 60, Value = 20, Minimum = 5, Maximum = 50, BackColor = Color.FromArgb(55, 55, 58), ForeColor = Color.White };
+            Label lblRepairPct = new Label { Text = "%", Location = new Point(245, 400), AutoSize = true, ForeColor = Color.LightGray };
 
             // Status
             lblStatus = new Label
             {
-                Text = "กด 'สแกนแมพ' เพื่อดึงรายชื่อจากเกม",
-                Location = new Point(15, 410),
-                Width = 460,
-                Height = 30,
+                Text = "กด 'สแกนแมพ' เพื่อเทียบข้อมูลจาก Wiki กับในเกม",
+                Location = new Point(15, 435),
+                Width = 480,
+                Height = 35,
                 ForeColor = Color.Gray,
                 Font = new Font("Segoe UI", 8.5f)
             };
@@ -103,20 +132,20 @@ namespace LumivaraMultiClient.Forms
             btnStart = new Button
             {
                 Text = "▶ เริ่ม Auto Farm",
-                Location = new Point(280, 460),
-                Width = 100,
+                Location = new Point(295, 485),
+                Width = 105,
                 Height = 35,
                 BackColor = Color.FromArgb(34, 197, 94),
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 9f, FontStyle.Bold)
             };
-            btnStart.Click += (s, e) => { ConfirmStart(); };
+            btnStart.Click += (s, e) => ConfirmStart();
 
             btnCancel = new Button
             {
                 Text = "ยกเลิก",
-                Location = new Point(390, 460),
+                Location = new Point(410, 485),
                 Width = 85,
                 Height = 35,
                 BackColor = Color.FromArgb(70, 70, 70),
@@ -126,7 +155,7 @@ namespace LumivaraMultiClient.Forms
             };
 
             Controls.AddRange(new Control[] {
-                lblSearch, txtSearch, btnScan, lblMaps, lstMaps,
+                lblSearch, txtSearch, btnScan, chkOnlyFarmable, lblMaps, lstMaps,
                 lblSell, numSellWeight, lblSellPct,
                 lblRepair, numRepairDur, lblRepairPct,
                 lblStatus, btnStart, btnCancel
@@ -138,49 +167,77 @@ namespace LumivaraMultiClient.Forms
 
         private void FilterMaps()
         {
-            string query = txtSearch.Text.Trim().ToLower();
+            string query = (txtSearch.Text ?? "").Trim().ToLower();
+            bool onlyFarmable = chkOnlyFarmable.Checked;
+
             lstMaps.Items.Clear();
             foreach (var map in allMaps)
             {
-                if (string.IsNullOrEmpty(query) || map.Name.ToLower().Contains(query) || map.Region.ToLower().Contains(query))
+                if (onlyFarmable && !map.CanFarm) continue;
+
+                bool matchText = string.IsNullOrEmpty(query) ||
+                    (map.Name ?? "").ToLower().Contains(query) ||
+                    (map.Region ?? "").ToLower().Contains(query);
+
+                if (matchText)
                     lstMaps.Items.Add(map);
             }
+
+            if (lstMaps.Items.Count > 0 && lstMaps.SelectedIndex < 0)
+                lstMaps.SelectedIndex = 0;
         }
 
         private async Task ScanMapsAsync()
         {
             btnScan.Enabled = false;
             btnScan.Text = "🔄 กำลังสแกน...";
-            lblStatus.Text = "กำลังสแกนแมพ...";
+            lblStatus.Text = "กำลังสแกนแมพและเทียบกับ Wiki...";
             lblStatus.ForeColor = Color.Yellow;
 
             try
             {
-                // ส่ง event ไปให้ GameTabControl สแกน
-                var parent = this.Owner as MainForm;
-                if (parent != null)
-                {
-                    // ดึงจาก GameTabControl ที่ active
-                    var maps = await parent.ScanMapsFromActiveClient();
+                List<JsonElement> maps = null;
 
-                    allMaps.Clear();
-                    foreach (var m in maps)
+                if (targetClient != null && !targetClient.IsDisposed)
+                {
+                    maps = await targetClient.ScanMapsAsync();
+                }
+                else if (this.Owner is MainForm parent)
+                {
+                    maps = await parent.ScanMapsFromActiveClient();
+                }
+
+                maps = maps ?? new List<JsonElement>();
+                allMaps.Clear();
+
+                foreach (var m in maps)
+                {
+                    string name = m.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String ? nEl.GetString() : "";
+                    string region = m.TryGetProperty("region", out var rEl) && rEl.ValueKind == JsonValueKind.String ? rEl.GetString() : "";
+                    int? level = m.TryGetProperty("level", out var lvEl) && lvEl.ValueKind == JsonValueKind.Number ? lvEl.GetInt32() : (int?)null;
+                    string fit = m.TryGetProperty("fit", out var fEl) && fEl.ValueKind == JsonValueKind.String ? fEl.GetString() : null;
+                    bool canFarm = !m.TryGetProperty("canFarm", out var cfEl) || cfEl.ValueKind != JsonValueKind.False;
+                    bool inWiki = m.TryGetProperty("inWiki", out var iwEl) && iwEl.ValueKind == JsonValueKind.True;
+
+                    if (!string.IsNullOrWhiteSpace(name))
                     {
                         allMaps.Add(new MapEntry
                         {
-                            Name = m.GetProperty("name").GetString(),
-                            Region = m.GetProperty("region").GetString(),
-                            Level = m.TryGetProperty("level", out var lv) && lv.ValueKind != System.Text.Json.JsonValueKind.Null
-                                ? lv.GetInt32() : (int?)null,
-                            Fit = m.TryGetProperty("fit", out var fit) && fit.ValueKind != System.Text.Json.JsonValueKind.Null
-                                ? fit.GetString() : null
+                            Name = name,
+                            Region = region,
+                            Level = level,
+                            Fit = fit,
+                            CanFarm = canFarm,
+                            InWiki = inWiki
                         });
                     }
-
-                    FilterMaps();
-                    lblStatus.Text = $"✅ พบ {allMaps.Count} แมพ";
-                    lblStatus.ForeColor = Color.LightGreen;
                 }
+
+                FilterMaps();
+                int farmableCount = allMaps.Count(x => x.CanFarm);
+                int wikiCount = allMaps.Count(x => x.InWiki);
+                lblStatus.Text = $"✅ พบ {allMaps.Count} แมพ · ไปฟาร์มได้ {farmableCount} แมพ · ตรง Wiki {wikiCount} แมพ";
+                lblStatus.ForeColor = Color.LightGreen;
             }
             catch (Exception ex)
             {
@@ -202,7 +259,8 @@ namespace LumivaraMultiClient.Forms
                 return;
             }
 
-            SelectedMap = ((MapEntry)lstMaps.SelectedItem).Name;
+            var selected = (MapEntry)lstMaps.SelectedItem;
+            SelectedMap = selected.Name;
             SellAtWeightPct = (int)numSellWeight.Value;
             RepairAtDurabilityPct = (int)numRepairDur.Value;
             DialogResult = DialogResult.OK;
