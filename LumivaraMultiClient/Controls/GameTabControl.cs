@@ -1,4 +1,4 @@
-﻿using LumivaraMultiClient.Forms;
+using LumivaraMultiClient.Forms;
 using LumivaraMultiClient.Models;
 using LumivaraMultiClient.Services;
 using Microsoft.Web.WebView2.Core;
@@ -89,7 +89,7 @@ namespace LumivaraMultiClient.Controls
         private const int DiagnosticIntervalMilliseconds = 30000;
         private const int RefreshTimeoutMilliseconds = 180000;
 
-        private static readonly string[] QoLScripts = { "card-inspect.js", "market-search.js", "travel.js", "Farm-spot-page.js", "Farm-loot-page.js", "auto-farm.js" };
+        private static readonly string[] QoLScripts = { "card-inspect.js", "market-search.js", "travel.js", "auto-farm.js" };
 
         // =========================================================
         // Constructor
@@ -869,18 +869,20 @@ namespace LumivaraMultiClient.Controls
                     if (window.AutoFarm) {{
                         window.AutoFarm.setConfig({{
                             sellAtWeightPct: {sellWeight},
-                            repairAtDurabilityPct: {repairDur},
-                            requirePotions: false,
-                            skipHpManaCheck: true
+                            repairAtDurabilityPct: {repairDur}
                         }});
-                        window.AutoFarm.start('{escapedMap}');
                     }}";
 
-                await WebView.ExecuteScriptAsync(script);
+                string result = await WebView.ExecuteScriptAsync(
+                    script + " window.AutoFarm ? window.AutoFarm.start('" + escapedMap + "') : false;");
+
+                if (result != "true")
+                    throw new InvalidOperationException("AutoFarm ยังไม่พร้อมใช้งาน หรือไม่พบข้อมูลแมพ กรุณาสแกนแมพก่อนเริ่ม");
+
                 isAutoFarmRunning = true;
                 btnAutoFarm.Text = "⏹ หยุด Farm";
                 btnAutoFarm.BackColor = Color.FromArgb(204, 51, 51);
-                WriteRefreshLog($"AutoFarm started: {mapName} (sell@{sellWeight}%, repair@{repairDur}%, no-potion)");
+                WriteRefreshLog($"AutoFarm started: {mapName} (sell@{sellWeight}%, repair@{repairDur}%)");
             }
             catch (Exception ex)
             {

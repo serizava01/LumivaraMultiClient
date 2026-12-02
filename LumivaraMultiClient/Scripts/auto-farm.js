@@ -1,4 +1,4 @@
-﻿(function () {
+(function () {
     'use strict';
 
     window.__autoFarmInstalled = true;
@@ -6,20 +6,20 @@
     const STATE = {
         running: false,
         mapName: '',
+        destinationReady: false,
         currentAction: '',
         lastError: '',
         retryCount: 0,
         maxRetries: 3,
         lastWeight: 0,
         lastDurability: 100,
-        loopId: 0
+        loopId: 0,
+        maps: []
     };
 
     const CONFIG = {
         sellAtWeightPct: 70,
         repairAtDurabilityPct: 20,
-        requirePotions: false,
-        skipHpManaCheck: true,
         wikiUrl: '/wiki/index.html',
         retryDelayMs: 10000,
         checkIntervalMs: 5000,
@@ -85,6 +85,7 @@
             status: {
                 running: STATE.running,
                 mapName: STATE.mapName,
+                currentMap: getCurrentMap(),
                 currentAction: action,
                 retryCount: STATE.retryCount,
                 lastError: STATE.lastError
@@ -436,6 +437,7 @@
 
         const farmableCount = maps.filter(x => x.canFarm).length;
         log('สแกนเสร็จ: ' + maps.length + ' แมพ (ไปฟาร์มได้ ' + farmableCount + ' แมพ, พบใน Wiki ' + maps.filter(x => x.inWiki).length + ' แมพ)');
+        STATE.maps = maps;
         notify('AUTO_FARM_MAPS', { maps: maps });
         updateStatus('สแกนเสร็จ');
         return maps;
@@ -552,19 +554,156 @@
         log('ซ่อมของสำเร็จ');
     }
 
-    async function startAuto() {
-        updateStatus('เริ่ม AUTO...');
+    function getMapWindow() {
+        const panel = document.querySelector('#sq [data-sq="map"]');
+        return panel && isVisible(panel) ? panel : null;
+    }
 
-        const autoBtn = document.querySelector('#sq button[data-a="auto"]');
-        if (autoBtn) { autoBtn.click(); await sleep(1500); }
+    function getMapArea(panel) {
+        const el = panel && panel.querySelector('[data-f="where"]');
+        return el ? (el.textContent || '').replace(/^Currently at\s*/i, '').trim() : '';
+    }
 
-        const startBtn = findButton(/Start Farming|เริ่มฟาร์ม/i);
-        if (startBtn) {
-            startBtn.click();
-            await sleep(2000);
+    async function selectFarmMap(mapName) {
+        const entry = STATE.maps.find(m => normalizeMapName(m.name) === normalizeMapName(mapName));
+        if (!entry) throw new Error('ไม่พบข้อมูลเส้นทางของแมพ ' + mapName + ' กรุณากดสแกนแมพใหม่');
+
+        updateStatus('กำลังเลือกแมพ ' + mapName + '...');
+        let panel = getMapWindow();
+        const openedByUs = !panel;
+        if (!panel) {
+            const mapButton = document.querySelector('#sq button[data-a="M"]');
+            if (!mapButton) throw new Error('ไม่พบปุ่ม World Map');
+            mapButton.click();
+            panel = await waitForMap(() => getMapWindow(), 5000, 'เปิด World Map ไม่สำเร็จ');
         }
 
-        log('AUTO เริ่มแล้ว');
+        try {
+            const regionId = entry.regionId || entry.region;
+            const tab = getRegionTabs(panel).find(b => b.dataset.r === regionId);
+            if (tab && !tab.classList.contains('on')) {
+                tab.click();
+                await waitForMap(() => {
+                    const current = getRegionTabs(panel).find(b => b.dataset.r === regionId);
+                    return current && current.classList.contains('on') && getMapPins(panel).length;
+                }, 3500, 'โหลด Region ไม่สำเร็จ');
+            }
+
+            const path = Array.isArray(entry.path) && entry.path.length ? entry.path : [entry.mapId];
+            if (!path[0]) throw new Error('ข้อมูลเส้นทางแมพไม่ครบ');
+
+            let pin = await waitForMap(
+                () => getMapPins(panel).find(b => b.dataset.map === path[0]),
+                3500,
+                'ไม่พบหมุดแมพต้นทาง: ' + mapName
+            );
+            await openMapDetails(panel, pin);
+
+            for (let i = 1; i < path.length; i++) {
+                const childId = path[i];
+                const child = await waitForMap(
+                    () => getDungeonButtons(panel).find(b => b.dataset.map === childId),
+                    3000,
+                    'ไม่พบชั้นดันเจี้ยนของ ' + mapName
+                );
+                await openMapDetails(panel, child);
+            }
+
+            const drops = await waitForMap(
+                () => {
+                    const button = panel.querySelector('[data-f="info"] button[data-go="drops"]');
+                    return button && isVisible(button) && !button.disabled ? button : null;
+                },
+                3000,
+                'แมพนี้ไม่มีรายการมอนสเตอร์สำหรับเริ่มฟาร์ม'
+            );
+            drops.click();
+
+            const selectedId = path[path.length - 1];
+            const walk = await waitForMap(
+                () => {
+                    const selected = panel.querySelector('button[data-mdmap].on');
+                    if (!selected || selected.dataset.mdmap !== selectedId) return null;
+                    return findButton(/^Go there$/i, panel);
+                },
+                3500,
+                'ไม่พบปุ่ม Go there สำหรับแมพนี้'
+            );
+            walk.click();
+            updateStatus('กำลังเดินทางไป ' + mapName + '...');
+
+            const before = getCurrentMap();
+            const close = panel.querySelector('[data-sqb="close"]');
+            if (close && isVisible(close)) close.click();
+
+            const arrived = await waitForMap(() => {
+                const current = normalizeMapName(getCurrentMap());
+                const wanted = normalizeMapName(mapName);
+                if (current && (current === wanted || current.includes(wanted) || wanted.includes(current))) return true;
+                const livePanel = getMapWindow();
+                const area = normalizeMapName(getMapArea(livePanel));
+                if (area && (area === wanted || area.includes(wanted) || wanted.includes(area))) return true;
+                // If already at this destination, no movement is needed.
+                if (before && normalizeMapName(before) === wanted) return true;
+                return null;
+            }, 180000, 'เดินทางไป ' + mapName + ' ไม่สำเร็จหรือยังยืนยันตำแหน่งไม่ได้');
+
+            return arrived;
+        } finally {
+            if (openedByUs) {
+                const currentPanel = getMapWindow();
+                const close = currentPanel && currentPanel.querySelector('[data-sqb="close"]');
+                if (close && isVisible(close)) close.click();
+            }
+        }
+    }
+
+    async function startAuto() {
+        updateStatus('กำลังเปิดหน้าต่าง Auto Farm...');
+
+        let panel = document.querySelector('#sq [data-sq="auto"]');
+        if (!panel || !isVisible(panel)) {
+            const autoButton = document.querySelector('#sq button[data-a="auto"]');
+            if (!autoButton) throw new Error('ไม่พบปุ่ม Auto Farm ในเกม');
+            autoButton.click();
+            panel = await waitForMap(() => {
+                const p = document.querySelector('#sq [data-sq="auto"]');
+                return p && isVisible(p) ? p : null;
+            }, 5000, 'เปิดหน้าต่าง Auto Farm ไม่สำเร็จ');
+        }
+
+        const range = await waitForMap(
+            () => panel.querySelector('button[data-af][data-range="map"]'),
+            3500,
+            'ไม่พบตัวเลือก Whole Map'
+        );
+        if (!range.classList.contains('on')) range.click();
+
+        const selectAll = await waitForMap(
+            () => panel.querySelector('button[data-af][data-all="on"]:enabled'),
+            3500,
+            'ไม่พบปุ่มเลือกมอนสเตอร์ทั้งหมด'
+        );
+        selectAll.click();
+
+        await waitForMap(() => {
+            const monsters = [...panel.querySelectorAll('[data-mon]')];
+            return monsters.length && monsters.every(monster => monster.querySelector('.ck.on'));
+        }, 3000, 'เลือกมอนสเตอร์ทั้งหมดไม่สำเร็จ');
+
+        const startButton = await waitForMap(
+            () => panel.querySelector('button[data-p3="go"]:enabled'),
+            3500,
+            'ไม่พบปุ่ม Start Farming'
+        );
+        startButton.click();
+
+        await waitForMap(() => isAutoOn(), 4000, 'เกมไม่ยืนยันว่าเริ่ม AUTO แล้ว');
+
+        const close = panel.querySelector('[data-sqb="close"]');
+        if (close && isVisible(close)) close.click();
+
+        log('เริ่ม AUTO Farming แล้ว');
     }
 
     // =========================================================
@@ -578,6 +717,11 @@
                     await sleep(3000);
                     STATE.retryCount = 0;
                     continue;
+                }
+
+                if (!STATE.destinationReady) {
+                    await selectFarmMap(STATE.mapName);
+                    STATE.destinationReady = true;
                 }
 
                 const weight = getWeight();
@@ -640,7 +784,13 @@
                 log('กำลังทำงานอยู่');
                 return false;
             }
-            STATE.mapName = mapName || 'Pumpkin Patch';
+            const requestedMap = mapName || 'Pumpkin Patch';
+            if (!STATE.maps.some(m => normalizeMapName(m.name) === normalizeMapName(requestedMap))) {
+                log('ไม่พบข้อมูลเส้นทางของแมพ ' + requestedMap + ' กรุณาสแกนแมพก่อน');
+                return false;
+            }
+            STATE.mapName = requestedMap;
+            STATE.destinationReady = false;
             STATE.running = true;
             STATE.retryCount = 0;
             STATE.loopId++;
@@ -650,6 +800,7 @@
         },
         stop: function () {
             STATE.running = false;
+            STATE.destinationReady = false;
             STATE.loopId++;
             updateStatus('หยุดทำงาน');
             log('หยุด AutoFarm');
@@ -658,6 +809,7 @@
             return {
                 running: STATE.running,
                 mapName: STATE.mapName,
+                currentMap: getCurrentMap(),
                 currentAction: STATE.currentAction,
                 weight: getWeight(),
                 durability: getDurability(),
