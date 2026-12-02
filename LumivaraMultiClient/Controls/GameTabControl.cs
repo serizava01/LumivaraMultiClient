@@ -89,7 +89,7 @@ namespace LumivaraMultiClient.Controls
         private const int DiagnosticIntervalMilliseconds = 30000;
         private const int RefreshTimeoutMilliseconds = 180000;
 
-        private static readonly string[] QoLScripts = { "card-inspect.js", "market-search.js", "travel.js", "auto-farm.js" };
+        private static readonly string[] QoLScripts = { "card-inspect.js", "market-search.js", "travel.js", "Farm-spot-page.js", "Farm-loot-page.js", "auto-farm.js" };
 
         // =========================================================
         // Constructor
