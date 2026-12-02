@@ -1,4 +1,5 @@
-﻿using LumivaraMultiClient.Models;
+﻿using LumivaraMultiClient.Forms;
+using LumivaraMultiClient.Models;
 using LumivaraMultiClient.Services;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -15,6 +16,9 @@ namespace LumivaraMultiClient.Controls
 {
     public class GameTabControl : UserControl
     {
+        // =========================================================
+        // Public Properties & Events
+        // =========================================================
         public WebView2 WebView { get; private set; }
         public AccountProfile Profile { get; private set; }
         public TaskCompletionSource<bool> NavigationTcs { get; private set; }
@@ -30,23 +34,35 @@ namespace LumivaraMultiClient.Controls
             set { if (chkAutoRefresh != null) chkAutoRefresh.Checked = value; }
         }
 
+        public bool QoLEnabled
+        {
+            get { return chkQoL != null && chkQoL.Checked; }
+            set { if (chkQoL != null) chkQoL.Checked = value; }
+        }
+
         private bool _isMuted = false;
         public bool IsMuted
         {
             get { return _isMuted; }
-            set
-            {
-                _isMuted = value;
-                ApplyMuteToWebView();
-            }
+            set { _isMuted = value; ApplyMuteToWebView(); }
         }
 
+        // =========================================================
+        // Private Fields
+        // =========================================================
         private Panel topBar;
+        private FlowLayoutPanel qolBar;
         private Button btnMute;
         private Button btnRefresh;
+        private Button btnMarket;
+        private Button btnTravel;
+        private Button btnCardLook;
         private CheckBox chkAutoRefresh;
+        private CheckBox chkQoL;
         private Label lblTitle;
-
+        private Label lblQoLHint;
+        private Button btnAutoFarm;
+        private bool isAutoFarmRunning = false;
         private bool isInitializing;
         private bool isDisposed;
         private bool isRefreshing;
@@ -72,6 +88,11 @@ namespace LumivaraMultiClient.Controls
         private const int DiagnosticIntervalMilliseconds = 30000;
         private const int RefreshTimeoutMilliseconds = 180000;
 
+        private static readonly string[] QoLScripts = { "card-inspect.js", "market-search.js", "travel.js", "auto-farm.js" };
+
+        // =========================================================
+        // Constructor
+        // =========================================================
         public GameTabControl(AccountProfile profile)
         {
             if (profile == null) throw new ArgumentNullException("profile");
@@ -80,6 +101,9 @@ namespace LumivaraMultiClient.Controls
             _ = InitGameAsync();
         }
 
+        // =========================================================
+        // Public Methods
+        // =========================================================
         public void SetActive(bool active)
         {
             if (isDisposed) return;
@@ -114,11 +138,15 @@ namespace LumivaraMultiClient.Controls
             }
         }
 
+        // =========================================================
+        // UI Initialization
+        // =========================================================
         private void InitializeComponents()
         {
             Dock = DockStyle.Fill;
             BackColor = Color.FromArgb(30, 30, 30);
 
+            // --- Top bar ---
             topBar = new Panel { Dock = DockStyle.Top, Height = 32, BackColor = Color.FromArgb(50, 50, 50), Padding = new Padding(5, 0, 5, 0) };
 
             lblTitle = new Label
@@ -131,13 +159,14 @@ namespace LumivaraMultiClient.Controls
                 ForeColor = Color.White,
                 AutoEllipsis = true
             };
+            btnAutoFarm = CreateQoLButton("🌾 Auto Farm", "เริ่ม/หยุด Auto Farm");
+            btnAutoFarm.Click += async (s, e) => await ShowAutoFarmDialogAsync();
+            qolBar.Controls.Add(btnAutoFarm);
 
-            btnRefresh = new Button { Text = "⟳", Width = 30, Height = 24, Dock = DockStyle.Right, FlatStyle = FlatStyle.Flat, ForeColor = Color.White, Cursor = Cursors.Hand };
-            btnRefresh.FlatAppearance.BorderSize = 0;
+            btnRefresh = CreateTopBarButton("⟳", "รีเฟรช");
             btnRefresh.Click += BtnRefresh_Click;
 
-            btnMute = new Button { Text = "🔊", Width = 30, Height = 24, Dock = DockStyle.Right, FlatStyle = FlatStyle.Flat, ForeColor = Color.White, Cursor = Cursors.Hand };
-            btnMute.FlatAppearance.BorderSize = 0;
+            btnMute = CreateTopBarButton("🔊", "ปิดเสียง");
             btnMute.Click += BtnMute_Click;
 
             chkAutoRefresh = new CheckBox
@@ -152,12 +181,27 @@ namespace LumivaraMultiClient.Controls
             };
             chkAutoRefresh.CheckedChanged += (s, e) => { consecutiveLowFpsCount = 0; };
 
-            Button btnMaximize = new Button { Text = "⛶", Width = 30, Height = 24, Dock = DockStyle.Right, FlatStyle = FlatStyle.Flat, ForeColor = Color.White, Cursor = Cursors.Hand };
-            btnMaximize.FlatAppearance.BorderSize = 0;
+            chkQoL = new CheckBox
+            {
+                Text = "QoL",
+                Width = 50,
+                Height = 24,
+                Dock = DockStyle.Right,
+                TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = Color.Orange,
+                Cursor = Cursors.Hand,
+                Checked = true
+            };
+            chkQoL.CheckedChanged += async (s, e) =>
+            {
+                if (chkQoL.Checked && WebView != null && WebView.CoreWebView2 != null)
+                    await InjectQoLScriptsAsync();
+            };
+
+            Button btnMaximize = CreateTopBarButton("⛶", "ขยายหน้าจอ");
             btnMaximize.Click += (s, e) => { ToggleMaximizeRequested?.Invoke(Profile.ProfileId); };
 
-            Button btnClose = new Button { Text = "✕", Width = 30, Height = 24, Dock = DockStyle.Right, FlatStyle = FlatStyle.Flat, ForeColor = Color.White, Cursor = Cursors.Hand };
-            btnClose.FlatAppearance.BorderSize = 0;
+            Button btnClose = CreateTopBarButton("✕", "ปิด");
             btnClose.Click += (s, e) => { CloseRequested?.Invoke(Profile.ProfileId); };
 
             topBar.Controls.Add(lblTitle);
@@ -166,9 +210,58 @@ namespace LumivaraMultiClient.Controls
             topBar.Controls.Add(btnRefresh);
             topBar.Controls.Add(btnMute);
             topBar.Controls.Add(chkAutoRefresh);
+            topBar.Controls.Add(chkQoL);
+
+            // --- QoL Toolbar ---
+            qolBar = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 38,
+                BackColor = Color.FromArgb(35, 35, 38),
+                Padding = new Padding(5, 3, 5, 3),
+                WrapContents = false,
+                AutoScroll = true
+            };
+
+            btnMarket = CreateQoLButton("🛒 ตลาดกลาง", "เปิดตลาดกลาง (Market Search)");
+            btnMarket.Click += async (s, e) => await InvokeQoLActionAsync("market");
+            btnMarket.Enabled = false;
+
+            btnTravel = CreateQoLButton("🗺️ เดินทาง", "เปิดแผงเดินทาง");
+            btnTravel.Click += async (s, e) => await InvokeQoLActionAsync("toggle");
+            btnTravel.Enabled = false;
+
+            btnCardLook = CreateQoLButton("💡 วิธีใช้ QoL", "Ctrl+Click ไอเทมเพื่อดูราคา");
+            btnCardLook.Click += (s, e) =>
+            {
+                MessageBox.Show(
+                    "QoL Commands ที่ใช้ได้:\n\n" +
+                    "🛒 ตลาดกลาง — เปิดหน้าค้นหาสินค้าในตลาด\n" +
+                    "🗺️ เดินทาง — เปิดแผงเดินทางไปแมป\n\n" +
+                    "💡 Ctrl + Click ไอเทมในกระเป๋า → ดูรายละเอียด + ราคาตลาด\n" +
+                    "💡 กด Esc → ปิดแผงที่เปิดอยู่",
+                    "QoL Commands",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            };
+
+            lblQoLHint = new Label
+            {
+                Text = "กำลังรอเช็คสคริป.....",
+                AutoSize = true,
+                Margin = new Padding(10, 8, 0, 0),
+                Font = new Font("Segoe UI", 8.5f),
+                ForeColor = Color.Gray
+            };
+
+            qolBar.Controls.Add(btnMarket);
+            qolBar.Controls.Add(btnTravel);
+            qolBar.Controls.Add(btnCardLook);
+            qolBar.Controls.Add(lblQoLHint);
 
             WebView = new WebView2 { Dock = DockStyle.Fill };
             Controls.Add(WebView);
+            Controls.Add(qolBar);
             Controls.Add(topBar);
 
             refreshTimeoutTimer = new Timer { Interval = RefreshTimeoutMilliseconds };
@@ -179,6 +272,74 @@ namespace LumivaraMultiClient.Controls
             diagnosticTimer.Tick += DiagnosticTimer_Tick;
         }
 
+        private Button CreateTopBarButton(string text, string tooltip)
+        {
+            var btn = new Button
+            {
+                Text = text,
+                Width = 30,
+                Height = 24,
+                Dock = DockStyle.Right,
+                FlatStyle = FlatStyle.Flat,
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand
+            };
+            btn.FlatAppearance.BorderSize = 0;
+            var tip = new ToolTip();
+            tip.SetToolTip(btn, tooltip);
+            return btn;
+        }
+
+        private Button CreateQoLButton(string text, string tooltip)
+        {
+            var btn = new Button
+            {
+                Text = text,
+                Width = 120,
+                Height = 28,
+                FlatStyle = FlatStyle.Flat,
+                ForeColor = Color.White,
+                BackColor = Color.FromArgb(55, 55, 58),
+                Cursor = Cursors.Hand,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold)
+            };
+            btn.FlatAppearance.BorderSize = 0;
+            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(0, 122, 204);
+            var tip = new ToolTip();
+            tip.SetToolTip(btn, tooltip);
+            return btn;
+        }
+
+        // =========================================================
+        // QoL Actions
+        // =========================================================
+        private async Task InvokeQoLActionAsync(string action)
+        {
+            if (isDisposed || WebView == null || WebView.CoreWebView2 == null) return;
+
+            try
+            {
+                // ตรวจสอบว่าอยู่ในหน้าเกมหรือไม่
+                string currentUrl = WebView.CoreWebView2.Source ?? "";
+                if (!currentUrl.StartsWith("https://play.nightcamp.app"))
+                {
+                    MessageBox.Show("กรุณาเข้าเกม Night Camp ก่อนใช้ QoL Commands", "ไม่ใช่หน้าเกม", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                // เรียกคำสั่ง QoL
+                string js = $"window.NCMapMarketLite && NCMapMarketLite.{action}()";
+                await WebView.ExecuteScriptAsync(js);
+            }
+            catch (Exception ex)
+            {
+                WriteRefreshLog("QoL action error: " + ex.Message);
+            }
+        }
+
+        // =========================================================
+        // WebView Initialization
+        // =========================================================
         private async Task InitGameAsync()
         {
             if (isDisposed || WebView == null || isInitializing) return;
@@ -195,7 +356,53 @@ namespace LumivaraMultiClient.Controls
                 core.NavigationCompleted -= WebView_NavigationCompleted; core.NavigationCompleted += WebView_NavigationCompleted;
                 core.ProcessFailed -= WebView_ProcessFailed; core.ProcessFailed += WebView_ProcessFailed;
                 core.SourceChanged -= Core_SourceChanged; core.SourceChanged += Core_SourceChanged;
+                core.WebMessageReceived += (s, e) =>
+                {
+                    try
+                    {
+                        string message = e.TryGetWebMessageAsString();
+                        if (string.IsNullOrEmpty(message)) return;
 
+                        using (var doc = System.Text.Json.JsonDocument.Parse(message))
+                        {
+                            var root = doc.RootElement;
+                            if (root.TryGetProperty("type", out var type))
+                            {
+                                string typeStr = type.GetString();
+
+                                if (typeStr == "AUTO_FARM_STATUS")
+                                {
+                                    var status = root.GetProperty("status");
+                                    bool running = status.GetProperty("running").GetBoolean();
+                                    string action = status.GetProperty("currentAction").GetString();
+                                    int retry = status.GetProperty("retryCount").GetInt32();
+
+                                    BeginInvoke(new Action(() =>
+                                    {
+                                        if (isAutoFarmRunning)
+                                        {
+                                            lblQoLHint.Text = $"🌾 {action} (retry {retry}/3)";
+                                            lblQoLHint.ForeColor = running ? Color.LightGreen : Color.Orange;
+
+                                            if (!running && isAutoFarmRunning)
+                                            {
+                                                isAutoFarmRunning = false;
+                                                btnAutoFarm.Text = "🌾 Auto Farm";
+                                                btnAutoFarm.BackColor = Color.FromArgb(55, 55, 58);
+                                            }
+                                        }
+                                    }));
+                                }
+                                else if (typeStr == "AUTO_FARM_LOG")
+                                {
+                                    string msg = root.GetProperty("message").GetString();
+                                    WriteRefreshLog("AutoFarm: " + msg);
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                };
                 NavigationTcs = new TaskCompletionSource<bool>();
 
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(@"
@@ -229,8 +436,8 @@ namespace LumivaraMultiClient.Controls
                 if (!string.IsNullOrWhiteSpace(Profile.TargetUrl))
                     WebView.Source = new Uri(Profile.TargetUrl);
 
-                await InjectQoLScriptsAsync();
                 ApplyMuteToWebView();
+                WriteRefreshLog($"InitGame completed: _isMuted={_isMuted}, CoreReady={WebView?.CoreWebView2 != null}");
             }
             catch (Exception ex)
             {
@@ -238,65 +445,88 @@ namespace LumivaraMultiClient.Controls
             }
             finally { isInitializing = false; }
         }
+
+        // =========================================================
+        // QoL Script Injection
+        // =========================================================
         private async Task InjectQoLScriptsAsync()
         {
             if (isDisposed || WebView == null || WebView.CoreWebView2 == null) return;
+            if (!QoLEnabled) return;
 
             try
             {
-                
-                await Task.Delay(2000);
+                bool isReady = await WaitForGameReadyAsync(maxWaitMs: 15000);
+                if (!isReady)
+                {
+                    WriteRefreshLog("QoL inject: game not ready (timeout)");
+                    return;
+                }
 
-                string[] scripts = { "card-inspect.js", "market-search.js", "travel.js" };
-
-                foreach (string scriptName in scripts)
+                foreach (string scriptName in QoLScripts)
                 {
                     string scriptPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Scripts", scriptName);
                     if (!File.Exists(scriptPath))
                     {
-                        WebViewManager.WriteDiagnosticLog(Profile.ProfileId, $"Script not found: {scriptName}");
+                        WriteRefreshLog($"QoL inject: '{scriptName}' not found");
                         continue;
                     }
 
                     string script = File.ReadAllText(scriptPath);
 
-                   
-                    string checkScript = "typeof window.NC !== 'undefined' && window.NC.game && window.NC.game.player";
-                    string ready = await WebView.ExecuteScriptAsync(checkScript);
+                    string checkInstalled = $"typeof window.__qol_{scriptName.Replace(".js", "").Replace("-", "_")}_installed !== 'undefined'";
+                    string alreadyInstalled = await WebView.ExecuteScriptAsync(checkInstalled);
 
-                    if (ready == "true")
+                    if (alreadyInstalled == "true")
                     {
-                        await WebView.ExecuteScriptAsync(script);
-                        WebViewManager.WriteDiagnosticLog(Profile.ProfileId, $"Injected: {scriptName}");
+                        WriteRefreshLog($"QoL inject: '{scriptName}' already installed");
+                        continue;
                     }
-                    else
-                    {
-                        
-                        WebViewManager.WriteDiagnosticLog(Profile.ProfileId, $"NC not ready, retrying {scriptName}...");
-                        await Task.Delay(3000);
-                        await WebView.ExecuteScriptAsync(script);
-                    }
+
+                    await WebView.ExecuteScriptAsync(script);
+                    await WebView.ExecuteScriptAsync($"window.__qol_{scriptName.Replace(".js", "").Replace("-", "_")}_installed = true;");
+
+                    WriteRefreshLog($"QoL inject: '{scriptName}' injected");
+                }
+
+                if (!isDisposed)
+                {
+                    btnMarket.Enabled = true;
+                    btnTravel.Enabled = true;
+                    lblQoLHint.Text = "✅ QoL พร้อมใช้งาน · Ctrl+Click ไอเทมเพื่อดูราคา";
+                    lblQoLHint.ForeColor = Color.LightGreen;
                 }
             }
             catch (Exception ex)
             {
-                WebViewManager.WriteDiagnosticLog(Profile.ProfileId, "InjectQoLScripts error: " + ex.Message);
-            }
-        }
-      
-        private void ApplyMuteToWebView()
-        {
-            if (WebView != null && WebView.CoreWebView2 != null)
-            {
-                try
-                {
-                    WebView.CoreWebView2.IsMuted = _isMuted;
-                    UpdateMuteButton();
-                }
-                catch { }
+                WriteRefreshLog("QoL inject error: " + ex.Message);
             }
         }
 
+        private async Task<bool> WaitForGameReadyAsync(int maxWaitMs)
+        {
+            int elapsed = 0;
+            const int step = 500;
+
+            while (elapsed < maxWaitMs)
+            {
+                try
+                {
+                    string check = await WebView.ExecuteScriptAsync(
+                        "typeof window.NC !== 'undefined' && window.NC.game && window.NC.game.player ? 'ready' : 'waiting'");
+                    if (check == "\"ready\"" || check == "ready")
+                        return true;
+                }
+                catch { }
+                await Task.Delay(step);
+                elapsed += step;
+            }
+            return false;
+        }
+
+        // =========================================================
+        // Navigation Events
+        // =========================================================
         private void Core_SourceChanged(object sender, CoreWebView2SourceChangedEventArgs e)
         {
             if (isDisposed) return;
@@ -310,10 +540,15 @@ namespace LumivaraMultiClient.Controls
 
         private void WebView_NavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
         {
-            if (!isDisposed) navigationTimers[e.NavigationId] = Stopwatch.StartNew();
+            if (!isDisposed)
+            {
+                navigationTimers[e.NavigationId] = Stopwatch.StartNew();
+                btnMarket.Enabled = false;
+                btnTravel.Enabled = false;
+            }
         }
 
-        private void WebView_NavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
+        private async void WebView_NavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
         {
             if (isDisposed) return;
 
@@ -325,6 +560,10 @@ namespace LumivaraMultiClient.Controls
 
             Stopwatch navTimer;
             if (navigationTimers.TryGetValue(e.NavigationId, out navTimer)) navigationTimers.Remove(e.NavigationId);
+
+            ApplyMuteToWebView();
+
+            await InjectQoLScriptsAsync();
 
             if (!isRefreshing) return;
             FinishRefresh();
@@ -352,7 +591,6 @@ namespace LumivaraMultiClient.Controls
                 int stableCount = 0;
                 int lastResourceCount = -1;
                 int lastDomNodes = -1;
-                double lastResourceTime = -1;
                 int totalWaitSeconds = 0;
                 const int MaxWaitSeconds = 60;
 
@@ -381,33 +619,24 @@ namespace LumivaraMultiClient.Controls
                             if (resourceStable && domStable && noRecentRequest)
                             {
                                 stableCount++;
-                                WriteRefreshLog($"Stable check {stableCount}/5 (no request for {((nowTime - resTime) / 1000):F1}s)");
-
                                 if (stableCount >= 5)
                                 {
                                     IsPageFullyLoaded = true;
-                                    WriteRefreshLog("Page fully loaded and stable (SSD idle).");
+                                    WriteRefreshLog("Page fully loaded and stable.");
                                     return;
                                 }
                             }
-                            else
-                            {
-                                stableCount = 0;
-                            }
+                            else { stableCount = 0; }
 
                             lastResourceCount = resCount;
                             lastDomNodes = domCount;
-                            lastResourceTime = resTime;
                         }
                         catch { }
                     }
                 }
             }
             catch { }
-            finally
-            {
-                IsPageFullyLoaded = true;
-            }
+            finally { IsPageFullyLoaded = true; }
         }
 
         private int ExtractIntFromJson(string json, string key)
@@ -415,11 +644,7 @@ namespace LumivaraMultiClient.Controls
             try
             {
                 Match m = Regex.Match(json, "\"" + key + "\":(\\d+)");
-                if (m.Success)
-                {
-                    int val;
-                    if (int.TryParse(m.Groups[1].Value, out val)) return val;
-                }
+                if (m.Success && int.TryParse(m.Groups[1].Value, out int val)) return val;
             }
             catch { }
             return -1;
@@ -430,12 +655,8 @@ namespace LumivaraMultiClient.Controls
             try
             {
                 Match m = Regex.Match(json, "\"" + key + "\":([\\d\\.]+)");
-                if (m.Success)
-                {
-                    double val;
-                    if (double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out val))
-                        return val;
-                }
+                if (m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double val))
+                    return val;
             }
             catch { }
             return 0;
@@ -446,6 +667,9 @@ namespace LumivaraMultiClient.Controls
             WebViewManager.WriteDiagnosticLog(Profile.ProfileId, message);
         }
 
+        // =========================================================
+        // Refresh Logic
+        // =========================================================
         private void BtnRefresh_Click(object sender, EventArgs e) { TriggerRefresh("Manual button click"); }
 
         private void TriggerRefresh(string reason)
@@ -485,6 +709,30 @@ namespace LumivaraMultiClient.Controls
             if (!isDisposed && btnRefresh != null && !btnRefresh.IsDisposed) { btnRefresh.Enabled = true; btnRefresh.Text = "⟳"; }
         }
 
+        // =========================================================
+        // Mute
+        // =========================================================
+        private void ApplyMuteToWebView()
+        {
+            if (WebView != null && WebView.CoreWebView2 != null)
+            {
+                try
+                {
+                    WebView.CoreWebView2.IsMuted = _isMuted;
+                    UpdateMuteButton();
+                    WriteRefreshLog($"ApplyMute: _isMuted={_isMuted}, CoreReady=true");
+                }
+                catch (Exception ex)
+                {
+                    WriteRefreshLog($"ApplyMute failed: {ex.Message}");
+                }
+            }
+            else
+            {
+                WriteRefreshLog($"ApplyMute: skipped (WebView={WebView != null}, Core={WebView?.CoreWebView2 != null})");
+            }
+        }
+
         private void BtnMute_Click(object sender, EventArgs e)
         {
             if (isDisposed) return;
@@ -497,6 +745,9 @@ namespace LumivaraMultiClient.Controls
             try { btnMute.Text = _isMuted ? "🔇" : "🔊"; } catch { }
         }
 
+        // =========================================================
+        // Diagnostics
+        // =========================================================
         private async void DiagnosticTimer_Tick(object sender, EventArgs e)
         {
             if (isDisposed || isCollectingDiagnostic || WebView == null || WebView.IsDisposed || WebView.CoreWebView2 == null) return;
@@ -545,6 +796,9 @@ namespace LumivaraMultiClient.Controls
                 try { TriggerRefresh("ProcessFailed auto-recovery"); } catch { }
         }
 
+        // =========================================================
+        // Dispose
+        // =========================================================
         protected override void Dispose(bool disposing)
         {
             if (isDisposed) { base.Dispose(disposing); return; }
@@ -575,6 +829,81 @@ namespace LumivaraMultiClient.Controls
                 try { if (btnMute != null) btnMute.Click -= BtnMute_Click; if (btnRefresh != null) btnRefresh.Click -= BtnRefresh_Click; } catch { }
             }
             base.Dispose(disposing);
+        }
+        private async Task ShowAutoFarmDialogAsync()
+        {
+            if (isAutoFarmRunning)
+            {
+                await WebView.ExecuteScriptAsync("window.AutoFarm && window.AutoFarm.stop()");
+                isAutoFarmRunning = false;
+                btnAutoFarm.Text = "🌾 Auto Farm";
+                btnAutoFarm.BackColor = Color.FromArgb(55, 55, 58);
+                return;
+            }
+
+            if (this.FindForm() is MainForm mainForm)
+            {
+                using (var dialog = new AutoFarmSettingsForm())
+                {
+                    dialog.Owner = mainForm;
+                    if (dialog.ShowDialog(this) == DialogResult.OK)
+                    {
+                        await StartAutoFarmAsync(dialog.SelectedMap, dialog.SellAtWeightPct, dialog.RepairAtDurabilityPct);
+                    }
+                }
+            }
+        }
+        private async Task StartAutoFarmAsync(string mapName, int sellWeight, int repairDur)
+        {
+            if (isDisposed || WebView == null || WebView.CoreWebView2 == null) return;
+
+            try
+            {
+                string script = $@"
+            if (window.AutoFarm) {{
+                window.AutoFarm.setConfig({{
+                    sellAtWeightPct: {sellWeight},
+                    repairAtDurabilityPct: {repairDur}
+                }});
+                window.AutoFarm.start('{mapName.Replace("'", "\\'")}');
+            }}";
+
+                await WebView.ExecuteScriptAsync(script);
+                isAutoFarmRunning = true;
+                btnAutoFarm.Text = "⏹ หยุด Farm";
+                btnAutoFarm.BackColor = Color.FromArgb(204, 51, 51);
+                WriteRefreshLog($"AutoFarm started: {mapName} (sell@{sellWeight}%, repair@{repairDur}%)");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("ไม่สามารถเริ่ม Auto Farm ได้:\n\n" + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+        public async Task<List<System.Text.Json.JsonElement>> ScanMapsAsync()
+        {
+            if (isDisposed || WebView == null || WebView.CoreWebView2 == null)
+                return new List<System.Text.Json.JsonElement>();
+
+            try
+            {
+                string result = await WebView.ExecuteScriptAsync("JSON.stringify(await window.AutoFarm.scanMaps())");
+
+                // ลบ escape
+                result = result.Trim('"').Replace("\\\"", "\"").Replace("\\\\", "\\");
+
+                using (var doc = System.Text.Json.JsonDocument.Parse(result))
+                {
+                    var list = new List<System.Text.Json.JsonElement>();
+                    foreach (var item in doc.RootElement.EnumerateArray())
+                        list.Add(item.Clone());
+                    return list;
+                }
+            }
+            catch (Exception ex)
+            {
+                WriteRefreshLog("ScanMaps error: " + ex.Message);
+                return new List<System.Text.Json.JsonElement>();
+            }
         }
     }
 }

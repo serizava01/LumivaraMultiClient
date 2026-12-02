@@ -11,10 +11,10 @@ namespace LumivaraMultiClient.Services
         public static string BaseDataPath = WebViewManager.BaseDataPath;
         public static string ConfigFilePath => Path.Combine(BaseDataPath, "config.txt");
 
-        public static void Save(int maxClients, bool diagnosticLog, bool isGlobalMute,
-                                Dictionary<string, AccountProfile> profiles,
-                                Dictionary<string, Controls.GameTabControl> runningClients,
-                                string defaultUrl)
+        public static void Save(int maxClients, bool diagnosticLog, bool networkLog, bool databaseLog, bool isGlobalMute,
+                        Dictionary<string, AccountProfile> profiles,
+                        Dictionary<string, Controls.GameTabControl> runningClients,
+                        string defaultUrl)
         {
             try
             {
@@ -23,6 +23,8 @@ namespace LumivaraMultiClient.Services
                 List<string> configLines = new List<string>();
                 configLines.Add("MaxClients=" + maxClients);
                 configLines.Add("DiagnosticLogging=" + diagnosticLog);
+                configLines.Add("NetworkLogging=" + networkLog);
+                configLines.Add("DatabaseLogging=" + databaseLog);
                 configLines.Add("isGlobalMute=" + isGlobalMute);
 
                 foreach (var p in profiles.Values)
@@ -54,12 +56,14 @@ namespace LumivaraMultiClient.Services
         }
 
         public static void Load(Dictionary<string, AccountProfile> profiles,
-                                out int maxClients, out bool diagnosticLog, out bool isGlobalMute,
-                                out List<string> activeProfiles)
+                                out int maxClients, out bool diagnosticLog, out bool networkLog, out bool isGlobalMute,
+                                out List<string> activeProfiles, out bool databaseLog)
         {
             maxClients = 3;
             diagnosticLog = true;
+            networkLog = true;
             isGlobalMute = false;
+            databaseLog = true;
             activeProfiles = new List<string>();
 
             if (!File.Exists(ConfigFilePath)) return;
@@ -80,6 +84,11 @@ namespace LumivaraMultiClient.Services
                     {
                         if (bool.TryParse(value.Substring(18), out bool enabled))
                             diagnosticLog = enabled;
+                    }
+                    else if (value.StartsWith("NetworkLogging="))
+                    {
+                        if (bool.TryParse(value.Substring(15), out bool enabled))
+                            networkLog = enabled;
                     }
                     else if (value.StartsWith("isGlobalMute="))
                     {

@@ -38,13 +38,13 @@ namespace LumivaraMultiClient.Forms
         private const int delayBetweenBatches = 3000;
 
         private int currentPage = 1;
-        private int maxClients = 3;
+        private int maxClients = 4;
         private bool isGlobalMute = false;
         private bool isLoadingClientCount = false;
         private bool isLoadingDiagnosticLog = false;
         private bool isHiddenToTray = false;
         private bool isClosingConfirmed = false;
-
+        private bool isLoadingDatabaseLog = false;
         private TrayManager _trayManager;
 
         // =========================================================
@@ -195,8 +195,9 @@ namespace LumivaraMultiClient.Forms
 
                 runningClients.Add(profileId, gameControl);
 
-                if (isGlobalMute) gameControl.IsMuted = true;
+                gameControl.IsMuted = isGlobalMute;
 
+                UpdateMuteUI();
                 UpdateClientStatus(profileId, true);
                 SelectClient(profileId);
                 UpdateAppTitle();
@@ -356,6 +357,7 @@ namespace LumivaraMultiClient.Forms
             if (btnMuteAll == null) return;
             btnMuteAll.Text = isGlobalMute ? "🔇 เปิดเสียงคืน" : "🔊 ปิดเสียงทั้งหมด";
             btnMuteAll.BackColor = isGlobalMute ? Color.Orange : Color.FromArgb(70, 70, 70);
+
         }
 
         private void ToggleClientMaximize(string profileId)
@@ -488,9 +490,29 @@ namespace LumivaraMultiClient.Forms
         // =========================================================
         private void SaveConfig()
         {
-            ConfigManager.Save(maxClients, chkDiagnosticLog.Checked, isGlobalMute, profiles, runningClients, Url);
-        }
+            if (chkDiagnosticLog == null || chkNetworkLog == null || chkDatabaseLog == null) return;
 
+            ConfigManager.Save(
+                        maxClients,
+                        chkDiagnosticLog.Checked,
+                        chkNetworkLog.Checked,
+                        chkDatabaseLog.Checked,
+                        isGlobalMute,
+                        profiles,
+                        runningClients,
+                        Url);
+        }
+        private void ChkNetworkLog_CheckedChanged(object sender, EventArgs e)
+        {
+           
+            if (isLoadingNetworkLog || chkNetworkLog == null) return;
+
+            WebViewManager.NetworkLoggingEnabled = chkNetworkLog.Checked;
+            SaveConfig();
+
+            if (chkNetworkLog.Checked)
+                WebViewManager.WriteDiagnosticLog("System", "Network logging ENABLED by user.");
+        }
         private void InitializeClientCountSelector()
         {
             if (nummonitor == null) return;
@@ -705,14 +727,24 @@ namespace LumivaraMultiClient.Forms
 
             SaveConfig();
         }
-
+        private void ChkDatabaseLog_CheckedChanged(object sender, EventArgs e)
+        {
+            if (isLoadingDatabaseLog || chkDatabaseLog == null) return;
+            WebViewManager.DatabaseLoggingEnabled = chkDatabaseLog.Checked;
+            SaveConfig();
+            if (chkDatabaseLog.Checked)
+                WebViewManager.WriteDiagnosticLog("System", "Database logging ENABLED by user.");
+        }
         private void LoadConfigFromFile()
         {
-            ConfigManager.Load(profiles, out int savedMax, out bool savedLog, out bool savedMute, out List<string> activeProfiles);
+            ConfigManager.Load(profiles, out int savedMax, out bool savedLog, out bool savedNetLog,
+                               out bool savedMute, out List<string> activeProfiles, out bool savedDbLog);
 
             maxClients = savedMax;
             isGlobalMute = savedMute;
             WebViewManager.DiagnosticLoggingEnabled = savedLog;
+            WebViewManager.NetworkLoggingEnabled = savedNetLog;
+            WebViewManager.DatabaseLoggingEnabled = savedDbLog; 
 
             InitializeClientCountSelector();
             SetClientCountComboValue();
@@ -720,6 +752,10 @@ namespace LumivaraMultiClient.Forms
             isLoadingDiagnosticLog = true;
             if (chkDiagnosticLog != null) chkDiagnosticLog.Checked = savedLog;
             isLoadingDiagnosticLog = false;
+
+            isLoadingNetworkLog = true;
+            if (chkNetworkLog != null) chkNetworkLog.Checked = savedNetLog;
+            isLoadingNetworkLog = false;
 
             UpdateMuteUI();
             _pendingActiveProfiles = activeProfiles;
@@ -762,7 +798,18 @@ namespace LumivaraMultiClient.Forms
                 MessageBox.Show("เกิดข้อผิดพลาดในการรันสคริปต์: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
+        public async Task<List<System.Text.Json.JsonElement>> ScanMapsFromActiveClient()
+        {
+            if (string.IsNullOrEmpty(selectedProfileId) || !runningClients.ContainsKey(selectedProfileId))
+                return new List<System.Text.Json.JsonElement>();
 
-        private void MainForm_Load(object sender, EventArgs e) { }
+            var gc = runningClients[selectedProfileId];
+            return await gc.ScanMapsAsync();
+        }
+        private void MainForm_Load(object sender, EventArgs e) 
+        {
+            
+
+        }
     }
 }

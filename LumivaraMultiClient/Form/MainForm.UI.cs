@@ -18,6 +18,9 @@ namespace LumivaraMultiClient.Forms
         private Button btnMuteAll, btnSyncScripts, btnHideToTray, btnWiki, btnUpdates, btnGithub, btnBuildtest, btnPrevPage, btnNextPage, btnLabExport;
         private ComboBox nummonitor;
         private CheckBox chkDiagnosticLog;
+        private CheckBox chkNetworkLog;
+        private bool isLoadingNetworkLog = false;
+        private CheckBox chkDatabaseLog;
 
         // =========================================================
         // COLOR PALETTE (Modern Dark)
@@ -57,10 +60,7 @@ namespace LumivaraMultiClient.Forms
             btnNextPage.FlatAppearance.BorderSize = 0;
             btnNextPage.Click += (s, e) => { if (currentPage * ItemsPerPage < runningClients.Count) { currentPage++; RelayoutClientGrid(); } };
 
-            chkDiagnosticLog = new CheckBox { Text = "เก็บLog", AutoSize = false, Width = 85, Height = 25, TextAlign = ContentAlignment.MiddleRight, Checked = true, Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(headerPanel.ClientSize.Width - 95, 10), Font = new Font("Segoe UI", 9f), ForeColor = clrText, BackColor = Color.Transparent, Cursor = Cursors.Hand };
-            chkDiagnosticLog.CheckedChanged += ChkDiagnosticLog_CheckedChanged;
-
-            headerPanel.Controls.AddRange(new Control[] { lblSelectedClient, lblRunningCount, nummonitor, lbURlnow, btnPrevPage, lblPageInfo, btnNextPage, chkDiagnosticLog });
+            headerPanel.Controls.AddRange(new Control[] { lblSelectedClient, lblRunningCount, nummonitor, lbURlnow, btnPrevPage, lblPageInfo, btnNextPage });
 
             // --- FOOTER ---
             footerPanel = new Panel { Dock = DockStyle.Bottom, Height = 50, BackColor = clrHeader, Padding = new Padding(10, 5, 10, 5) };
@@ -77,7 +77,29 @@ namespace LumivaraMultiClient.Forms
             btnMuteAll.FlatAppearance.BorderSize = 0;
             btnMuteAll.Click += (s, e) => ToggleMuteAll();
 
-            footerPanel.Controls.AddRange(new Control[] { btnStartAll, btnStopAll, btnMuteAll });
+            chkDiagnosticLog = new CheckBox
+            {Text = "เก็บ Log", AutoSize = false, Width = 90, Height = 32, Location = new Point(420, 9), TextAlign = ContentAlignment.MiddleRight, Checked = true, Font = new Font("Segoe UI", 9f), ForeColor = clrText, BackColor = Color.Transparent, Cursor = Cursors.Hand };
+            chkDiagnosticLog.CheckedChanged += ChkDiagnosticLog_CheckedChanged;
+            chkNetworkLog = new CheckBox
+            { Text = "Log Network", AutoSize = false, Width = 110, Height = 32, Location = new Point(520, 9), TextAlign = ContentAlignment.MiddleRight, Checked = true, Font = new Font("Segoe UI", 9f), ForeColor = clrText, BackColor = Color.Transparent, Cursor = Cursors.Hand };
+            chkNetworkLog.CheckedChanged += ChkNetworkLog_CheckedChanged;
+            chkDatabaseLog = new CheckBox
+            {
+                Text = "Log DB",
+                AutoSize = false,
+                Width = 90,
+                Height = 32,
+                Location = new Point(640, 9),
+                TextAlign = ContentAlignment.MiddleRight,
+                Checked = true,
+                Font = new Font("Segoe UI", 9f),
+                ForeColor = clrText,
+                BackColor = Color.Transparent,
+                Cursor = Cursors.Hand
+            };
+            chkDatabaseLog.CheckedChanged += ChkDatabaseLog_CheckedChanged;
+
+            footerPanel.Controls.AddRange(new Control[] { btnStartAll, btnStopAll, btnMuteAll, chkDiagnosticLog, chkNetworkLog, chkDatabaseLog });
 
             // --- SIDEBAR ---
             sidebarPanel = new Panel { Dock = DockStyle.Left, Width = 220, BackColor = clrPanel };
