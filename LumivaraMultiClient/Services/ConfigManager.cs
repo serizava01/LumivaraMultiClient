@@ -90,9 +90,15 @@ namespace LumivaraMultiClient.Services
                         if (bool.TryParse(value.Substring(15), out bool enabled))
                             networkLog = enabled;
                     }
+                    else if (value.StartsWith("DatabaseLogging="))
+                    {
+                        if (bool.TryParse(value.Substring("DatabaseLogging=".Length), out bool enabled))
+                            databaseLog = enabled;
+                    }
                     else if (value.StartsWith("isGlobalMute="))
                     {
-                        if (bool.TryParse(value.Substring(14), out bool muted))
+                        // เดิมใช้ Substring(14) ซึ่งตัดตัวอักษรแรกของค่าทิ้ง ("True" -> "rue") ทำให้ parse ไม่ผ่านเสมอ
+                        if (bool.TryParse(value.Substring("isGlobalMute=".Length), out bool muted))
                             isGlobalMute = muted;
                     }
                     else if (value.StartsWith("Profile="))

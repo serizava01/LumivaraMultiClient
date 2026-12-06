@@ -1,8 +1,7 @@
 ﻿/**
- * Auto Farm Helper v1.2
- * - เปิดแผนที่โลกจริง (button.mbtn[data-panel="bigmap"]) + ค้นหาข้าม document & iframe
- * - ดึงรายชื่อแมพจาก Wiki (/wiki/index.html) มาเทียบกับแมพในเกม
- * - อ่านช่วง Lv, EXP %, และสถานะเหมาะกับเลเวล
+ * Auto Farm Helper v1.8
+ * - ส่งผลสแกนกลับ C# ผ่าน postMessage('AUTO_FARM_MAPS') ลดปัญหา ExecuteScriptAsync ค้าง
+ * - ยิง MouseEvent คลิกเปิดแผนที่จริง + เทียบข้อมูลจาก Wiki (/wiki/index.html)
  * - ไม่มีการตรวจจับ/ใช้ยาเลือดหรือมานาก่อนเริ่มฟาร์ม
  */
 (function () {
@@ -12,6 +11,7 @@
 
     const STATE = {
         running: false,
+        scanning: false,
         mapName: '',
         currentAction: '',
         lastError: '',
@@ -19,22 +19,25 @@
         maxRetries: 3,
         lastWeight: 0,
         lastDurability: 100,
-        loopId: 0
+        loopId: 0,
+        runToken: 0
     };
 
     const CONFIG = {
         sellAtWeightPct: 70,
         repairAtDurabilityPct: 20,
+        lowHpPct: 30,
+        standUpHpPct: 90,   // ลุกจากการพักฟื้น/วาร์ปต่อเมื่อเลือดถึง % นี้ (ถ้ามีพาสซิฟที่ทำให้เลือดลด เลือดอาจไม่เต็ม 100%)
         requirePotions: false,
         skipHpManaCheck: true,
-        wikiUrl: '/wiki/index.html',
+        wikiDataUrl: '/wiki/data/wiki_en.js',
         retryDelayMs: 10000,
         checkIntervalMs: 5000,
         actionTimeoutMs: 30000
     };
 
     // =========================================================
-    // DOM & Frame Helpers
+    // DOM & Click Helpers
     // =========================================================
     function getAllDocs() {
         const docs = [document];
@@ -76,18 +79,27 @@
         return el.getClientRects().length > 0 || el.offsetParent !== null;
     }
 
-    function findButton(pattern, scopeDocs) {
-        const buttons = scopeDocs
-            ? scopeDocs.flatMap(d => [...d.querySelectorAll('button, [role="button"]')])
-            : queryAllAcrossDocs('button, [role="button"]');
-        return buttons.find(b => !b.disabled && isVisible(b) && pattern.test((b.innerText || b.textContent || '').trim()));
+    function realClick(el) {
+        if (!el) return;
+        try {
+            el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+            el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+            el.click();
+        } catch (e) {
+            try { el.click(); } catch (_) { }
+        }
     }
 
-    function findButtonContains(text, scopeDocs) {
-        const buttons = scopeDocs
-            ? scopeDocs.flatMap(d => [...d.querySelectorAll('button, [role="button"]')])
-            : queryAllAcrossDocs('button, [role="button"]');
-        return buttons.find(b => !b.disabled && isVisible(b) && (b.innerText || b.textContent || '').includes(text));
+    function findButton(pattern) {
+        return queryAllAcrossDocs('button, [role="button"]').find(
+            b => !b.disabled && isVisible(b) && pattern.test((b.innerText || b.textContent || '').trim())
+        );
+    }
+
+    function findButtonContains(text) {
+        return queryAllAcrossDocs('button, [role="button"]').find(
+            b => !b.disabled && isVisible(b) && (b.innerText || b.textContent || '').includes(text)
+        );
     }
 
     function sleep(ms) {
@@ -136,16 +148,16 @@
     // Read Game State (ไม่เช็กยา/เลือด/มานา)
     // =========================================================
     function getPlayerLevel() {
+        const text = (vis('#sq [data-f="lvs"]')?.textContent || '').trim();
+        const m = text.match(/^(?:Lv\.?|เลเวล)\s*(\d+)/i);
+        if (m) return Number(m[1]);
         const lvEl = queryFirstAcrossDocs('.clv, .cport, .cframe');
-        if (!lvEl) return null;
-        const m = (lvEl.textContent || '').match(/\bLv\.?\s*(\d+)\b/i);
-        return m ? Number(m[1]) : null;
+        const m2 = lvEl && (lvEl.textContent || '').match(/\bLv\.?\s*(\d+)\b/i);
+        return m2 ? Number(m2[1]) : null;
     }
 
     function getWeight() {
-        const el = queryFirstAcrossDocs('#sq [data-f="wt"], [data-f="wt"]');
-        if (!el) return 0;
-        const match = (el.textContent || '').replaceAll(',', '').match(/(\d+)\s*\/\s*(\d+)/);
+        const match = vis('#sq [data-f="wt"]')?.textContent.replaceAll(',', '').match(/(\d+)\s*\/\s*(\d+)/);
         return match && Number(match[2]) > 0 ? (Number(match[1]) / Number(match[2])) * 100 : 0;
     }
 
@@ -159,527 +171,981 @@
     }
 
     function isDead() {
-        return !!(findButtonContains('Return to Camp') || findButtonContains('กลับค่าย'));
+        return !!(findButton(/^(?:Return to Camp|กลับค่าย|กลับไปที่ค่าย)(?=$|[\s(\d])/i));
     }
 
     function isAutoOn() {
-        const el = queryFirstAcrossDocs('#sq button[data-a="autoT"] [data-f="afon"], [data-f="afon"]');
-        return !!(el && !el.hidden && isVisible(el));
+        const label = vis('#sq button[data-a="autoT"]')?.querySelector('[data-f="afon"]');
+        return !!(label && !label.hidden && label.getClientRects().length);
     }
 
     function getCurrentMap() {
+        const el = queryFirstAcrossDocs('#sq [data-f="zone"], [data-f="zone"]');
+        if (el && el.textContent.trim()) return el.textContent.trim();
         const hereRow = queryFirstAcrossDocs('.ol-map-row.here');
         if (hereRow) {
-            return (hereRow.textContent || '')
-                .replace(/·\s*คุณอยู่ที่นี่.*$/i, '')
-                .replace(/\d+\s*คน$/i, '')
-                .trim();
+            return (hereRow.textContent || '').replace(/·\s*คุณอยู่ที่นี่.*$/i, '').replace(/\d+\s*คน$/i, '').trim();
         }
-        const el = queryFirstAcrossDocs('#sq [data-f="zone"], [data-f="zone"]');
-        return el ? (el.textContent || '').trim() : '';
+        return '';
     }
 
     // =========================================================
-    // Wiki Map Reference (ดึงรายชื่อแมพจาก Wiki)
+    // Wiki Map Reference (ดึงรายชื่อแมพจาก Wiki พร้อม timeout)
     // =========================================================
+    let wikiCache = null;
     async function fetchWikiMaps() {
+        if (wikiCache) return wikiCache;
         try {
-            const res = await fetch(CONFIG.wikiUrl, { credentials: 'same-origin' });
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 20000);
+            const res = await fetch(CONFIG.wikiDataUrl, { credentials: 'same-origin', signal: controller.signal });
             if (!res.ok) {
-                log(`Wiki HTTP ${res.status}, ข้ามการดึงข้อมูล Wiki`);
-                return [];
+                clearTimeout(timer);
+                log(`Wiki HTTP ${res.status}`);
+                return new Map();
             }
+            const text = await res.text();
+            clearTimeout(timer);
 
-            const html = await res.text();
-            const doc = new DOMParser().parseFromString(html, 'text/html');
-            const mapByKey = new Map();
-
-            // 1) ตรวจหาจากตารางหรือบล็อกใน Wiki
-            const candidates = [...doc.querySelectorAll('tr, li, a, td, h2, h3, h4, .map-card, .zone-item, div')];
-            for (const el of candidates) {
-                if (el.children && el.children.length > 6) continue;
-
-                const rawText = (el.textContent || '').replace(/\s+/g, ' ').trim();
-                if (!rawText || rawText.length < 2 || rawText.length > 140) continue;
-
-                const lvRangeMatch = rawText.match(/\bLv\.?\s*(\d+)\s*[-–~]\s*(\d+)\b/i);
-                const lvSingleMatch = rawText.match(/\bLv\.?\s*(\d+)\b/i);
-                const href = el.getAttribute?.('href') || '';
-
-                const looksLikeMap =
-                    !!lvRangeMatch ||
-                    /map|zone|area|field|patch|camp|forest|cave|dungeon|shaft|peak|วิหาร|หอ|ป่า|ทุ่ง|ถ้ำ|เหมือง|ค่าย|ไร่|เกาะ|สุสาน|ทะเลสาบ|สวน/i.test(rawText + ' ' + href);
-
-                if (!looksLikeMap) continue;
-
-                let cleanName = rawText
-                    .replace(/\bLv\.?\s*\d+(?:\s*[-–~]\s*\d+)?\b.*$/i, '')
-                    .replace(/\s*[-–|•:]\s*$/, '')
-                    .trim();
-
-                // หากข้อความมีหลายคอลัมน์คั่นด้วยช่องว่าง/ขีด เอาเฉพาะชื่อด้านหน้า
-                if (cleanName.includes(' · ')) {
-                    cleanName = cleanName.split(' · ')[0].trim();
-                }
-
-                const key = normalizeMapName(cleanName);
-                if (!key || key.length < 2 || /^(lv|exp|hp|sp|map|zone|wiki|home|news)$/i.test(key)) continue;
-
-                const minLv = lvRangeMatch ? Number(lvRangeMatch[1]) : (lvSingleMatch ? Number(lvSingleMatch[1]) : null);
-                const maxLv = lvRangeMatch ? Number(lvRangeMatch[2]) : minLv;
-
-                if (!mapByKey.has(key)) {
-                    mapByKey.set(key, {
-                        wikiName: cleanName,
-                        minLevel: minLv,
-                        maxLevel: maxLv,
-                        levelText: minLv !== null ? (maxLv && maxLv !== minLv ? `${minLv}-${maxLv}` : `${minLv}`) : null
-                    });
-                } else {
-                    const existing = mapByKey.get(key);
-                    if (existing.minLevel === null && minLv !== null) {
-                        existing.minLevel = minLv;
-                        existing.maxLevel = maxLv;
-                        existing.levelText = maxLv && maxLv !== minLv ? `${minLv}-${maxLv}` : `${minLv}`;
-                    }
-                }
+            let wiki;
+            try {
+                wiki = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+            } catch (_) {
+                wiki = new Function('window', text + ';return window.WIKI')({});
             }
+            if (!Array.isArray(wiki?.maps)) throw new Error('ไม่พบ maps[] ในไฟล์ Wiki');
 
-            return [...mapByKey.values()];
+            const byId = new Map();
+            for (const m of wiki.maps) {
+                if (!m || typeof m.id !== 'string') continue;
+                const nums = typeof m.lv === 'string' ? (m.lv.match(/\d+/g) || []).map(Number) : [];
+                byId.set(m.id, {
+                    id: m.id,
+                    wikiName: m.n || '',
+                    kind: m.kind || null,
+                    secret: !!m.secret,
+                    minLevel: nums.length ? nums[0] : null,
+                    maxLevel: nums.length > 1 ? nums[1] : (nums.length ? nums[0] : null),
+                    levelText: nums.length ? (nums.length > 1 ? `${nums[0]}-${nums[1]}` : `${nums[0]}`) : null,
+                    monsterIds: Array.isArray(m.mons) ? m.mons : []
+                });
+            }
+            log(`โหลด Wiki สำเร็จ: ${byId.size} แมพ`);
+            wikiCache = byId;
+            return byId;
         } catch (err) {
-            log(`Fetch wiki warning: ${err.message}`);
-            return [];
+            log(`Wiki fetch skipped: ${err.message}`);
+            return new Map();
         }
     }
 
     // =========================================================
-    // Map Scanner (เปิด bigmap -> สแกนทีละแมพ -> เทียบ Wiki)
+    // Map Scanner
     // =========================================================
-    async function openBigMap() {
-        // ปุ่มเปิดแผนที่โลกจริงจาก DOM: button.mbtn[data-panel="bigmap"]
-        const mapBtn =
-            queryFirstAcrossDocs('button.mbtn[data-panel="bigmap"]') ||
-            queryFirstAcrossDocs('[data-panel="bigmap"]') ||
-            queryFirstAcrossDocs('#sq button[data-a="M"]') ||
-            findButton(/^M$/i);
+    const MAP_WINDOW = '#sq [data-sq="map"]';
 
-        if (!mapBtn) {
-            throw new Error('ไม่พบปุ่มเปิดแผนที่โลก (button.mbtn[data-panel="bigmap"])');
-        }
-
-        mapBtn.click();
-        await sleep(1200);
+    function vis(selector, scope = document) {
+        return [...scope.querySelectorAll(selector)].find(el =>
+            el.getClientRects().length && getComputedStyle(el).visibility === 'visible');
     }
 
-    function closeBigMap() {
-        const closeBtns = queryAllAcrossDocs('[data-sqb="close"], .modal-close, .close-btn, button.close');
-        for (const btn of closeBtns) {
-            if (isVisible(btn)) {
-                try { btn.click(); } catch (e) { }
-            }
-        }
+    async function waitFor(read, timeoutMs, error, intervalMs = 100) {
+        const deadline = performance.now() + timeoutMs;
+        do {
+            const result = read();
+            if (result) return result;
+            await sleep(intervalMs);
+        } while (performance.now() < deadline);
+        throw new Error(error);
     }
 
-    function parseMapMetadata(text, regionName, playerLv) {
-        const clean = (text || '').replace(/\s+/g, ' ').trim();
-        const lvRange = clean.match(/\bLv\.?\s*(\d+)\s*[-–~]\s*(\d+)\b/i);
-        const lvSingle = clean.match(/\bLv\.?\s*(\d+)\b/i);
-        const expMatch = clean.match(/\bEXP\s*(\d{1,3})\s*%/i);
+    const mapWindow = () => vis(MAP_WINDOW);
+    const exactKey = v => (v || '').toLowerCase().replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim();
 
-        const minLevel = lvRange ? Number(lvRange[1]) : (lvSingle ? Number(lvSingle[1]) : null);
-        const maxLevel = lvRange ? Number(lvRange[2]) : minLevel;
-        const levelText = minLevel !== null ? (maxLevel && maxLevel !== minLevel ? `${minLevel}-${maxLevel}` : `${minLevel}`) : null;
-        const expPct = expMatch ? Number(expMatch[1]) : null;
-
-        let fit = null;
-        if (/เหมาะกับเลเวล|Level fits/i.test(clean)) fit = 'fit';
-        else if (/ยากเกิน|เลเวลสูงเกิน|outclass/i.test(clean)) fit = 'hard';
-        else if (/ง่ายเกิน|Too easy/i.test(clean)) fit = 'easy';
-        else if (playerLv !== null && minLevel !== null) {
-            const targetMax = maxLevel ?? minLevel;
-            if (playerLv >= minLevel - 5 && playerLv <= targetMax + 8) fit = 'fit';
-            else if (playerLv < minLevel - 5) fit = 'hard';
-            else fit = 'easy';
-        }
-
-        // ตัดส่วน Lv / EXP / สถานะออกเพื่อให้เหลือชื่อแมพ
-        const namePart = clean
-            .replace(/\bLv\.?\s*\d+(?:\s*[-–~]\s*\d+)?\b.*$/i, '')
-            .replace(/·\s*คุณอยู่ที่นี่.*$/i, '')
-            .replace(/\d+\s*คน$/i, '')
+    function mapLabelName(label) {
+        return (label || '')
+            .replace(/(?:\s*·\s*|\s+)(?:No monsters|ไม่มีมอนสเตอร์)\s*$/iu, '')
+            .replace(/\s*·\s*(?:Lv\b|Safe\b).*|\s+Lv\s*\d+.*$/is, '')
             .trim();
+    }
 
+    function pinName(button) {
+        const label = button.querySelector('.mw-tag b')?.textContent ||
+            button.getAttribute('aria-label') || button.title || button.textContent;
+        return mapLabelName(label);
+    }
+
+    const regionTab = (map, id) => [...map.querySelectorAll('button.tab[data-r]')]
+        .find(b => b.dataset.r === id && b.getClientRects().length);
+
+    const mapPins = map => [...map.querySelectorAll('button.mw-pin[data-map]')]
+        .filter(b => !b.disabled && b.getClientRects().length);
+
+    const dungeonButtons = map => [...map.querySelectorAll('[data-f="info"] button[data-map]')]
+        .filter(b => b.getClientRects().length && !b.disabled);
+
+    async function openWorldMap() {
+        const existing = mapWindow();
+        if (existing) return existing;
+
+        const selector = '#sq button[data-a="M"]';
+        if (!vis(selector)) {
+            const menu = vis('#sq button[data-a="menu"]');
+            if (!menu) throw new Error('ไม่พบเมนูเกม กรุณาเข้าเล่นก่อน');
+            menu.click();
+        }
+        const item = await waitFor(() => vis(selector), 2500, 'ไม่พบปุ่มแผนที่ (M) ในเมนูเกม');
+        item.click();
+        return waitFor(mapWindow, 3000, 'หน้าต่างแผนที่ไม่เปิด');
+    }
+
+    function closeWorldMap() {
+        const map = mapWindow();
+        const close = map && (vis('button[data-sqb="close"][aria-label="Close"]', map) ||
+            vis('button[data-sqb="close"]', map));
+        if (!close || close.disabled) return false;
+        const handled = !close.dispatchEvent(new MouseEvent('mousedown', {
+            bubbles: true, cancelable: true, button: 0, buttons: 1
+        }));
+        if (!handled && mapWindow() === map && close.isConnected) close.click();
+        return true;
+    }
+
+    async function openMapDetails(map, button) {
+        const expected = pinName(button);
+        const wanted = exactKey(expected);
+        if (button.disabled) throw new Error('เลือกแผนที่ไม่ได้ · ' + expected);
+        button.click();
+        return waitFor(() => {
+            if (mapWindow() !== map) throw new Error('แผนที่ถูกปิดระหว่างสแกน');
+            const heading = map.querySelector('[data-f="info"] > :first-child > .th');
+            if (!heading) return null;
+            const name = mapLabelName([...heading.childNodes]
+                .filter(n => n.nodeType === 3).map(n => n.textContent).join(''));
+            return exactKey(name) === wanted ? name : null;
+        }, 2500, 'รายละเอียดแผนที่ยังไม่ขึ้น · ' + expected, 50);
+    }
+
+    function readMapStats(map) {
+        const tags = [...map.querySelectorAll('[data-f="info"] > :first-child .tag')]
+            .map(t => t.textContent.trim());
+        const range = tags.map(t => t.match(/^(?:Lv\.?|เลเวล)\s*(\d+(?:\s*[-–—]\s*\d+|\+)?)/i)?.[1]).find(Boolean);
+        const percent = tags.map(t => t.match(/^EXP\s+(?:here|ที่นี่)\s*(\d+(?:\.\d+)?)\s*%$/i)?.[1]).find(Boolean);
+        let fit = null;
+        if (tags.some(t => /^(?:Level fits you right now|เลเวลเหมาะกับเราตอนนี้)$/i.test(t))) fit = 'fit';
+        else if (tags.some(t => /^(?:Monsters still outclass you|มอนยังเก่งกว่าเราไป)$/i.test(t))) fit = 'hard';
+        else if (tags.some(t => /^(?:Too easy, low EXP|ง่ายไปแล้ว EXP น้อย)$/i.test(t))) fit = 'easy';
+
+        const nums = range ? range.match(/\d+/g).map(Number) : [];
+        const minLevel = nums.length ? nums[0] : null;
+        const maxLevel = nums.length > 1 ? nums[1] : minLevel;
         return {
-            name: namePart || clean,
-            region: regionName || 'World Map',
             level: minLevel,
             maxLevel,
-            levelText,
-            expPct,
+            levelText: range ? range.replace(/\s*[-–—]\s*/, '-') : null,
+            expPct: percent === undefined ? null : Math.round(Number(percent)),
             fit
         };
     }
 
+    function readWarpState(map, id) {
+        const button = vis(`button[data-warp="${CSS.escape(id)}"]`, map);
+        if (!button) return { canWarp: false, warpReady: false, warpPrice: null };
+        const text = button.innerText.trim().replace(/\s+/g, ' ');
+        const price = text.match(/^(?:Warp|วาร์ป)\s*·?\s*(\d+(?:,\d{3})*|Free|ฟรี)$/i)?.[1] ?? null;
+        const enabled = !button.disabled && button.getAttribute('aria-disabled') !== 'true';
+        return { canWarp: price !== null, warpReady: price !== null && enabled, warpPrice: price };
+    }
+
     async function scanMaps() {
-        log('เริ่มเปิดแผนที่โลกและสแกนแมพ...');
-        updateStatus('กำลังโหลด Wiki และเปิดแผนที่...');
-
-        const playerLv = getPlayerLevel();
-        const wikiMaps = await fetchWikiMaps();
-        const wikiByKey = new Map(wikiMaps.map(w => [normalizeMapName(w.wikiName), w]));
-
-        await openBigMap();
-
-        const scannedByKey = new Map();
-
-        // 1) ค้นหา Tab โซน / Region ภายในแผงแผนที่ (รองรับทั้งโครงสร้างเก่าและใหม่)
-        const regionTabs = queryAllAcrossDocs('button.tab[data-r], [role="tab"][data-r], .map-tab, .region-tab')
-            .filter(el => isVisible(el));
-
-        if (regionTabs.length > 0) {
-            for (const tab of regionTabs) {
-                const regionName = (tab.innerText || tab.textContent || '').trim() || 'Region';
-                updateStatus(`สแกนโซน ${regionName}...`);
-                if (!tab.classList.contains('on') && !tab.classList.contains('active')) {
-                    tab.click();
-                    await sleep(800);
-                }
-
-                const pins = queryAllAcrossDocs('button.mw-pin[data-map], .mw-pin[data-map], .map-pin, [data-map-id]')
-                    .filter(el => isVisible(el));
-
-                for (const pin of pins) {
-                    const rawLabel =
-                        pin.querySelector('.mw-tag b')?.textContent ||
-                        pin.getAttribute('aria-label') ||
-                        pin.title ||
-                        pin.innerText ||
-                        pin.textContent || '';
-
-                    if (!rawLabel.trim()) continue;
-
-                    pin.click();
-                    await sleep(400);
-
-                    const infoBox = queryFirstAcrossDocs('[data-f="info"], .map-info, .bigmap-info, .pin-info');
-                    const combinedText = `${rawLabel.trim()} ${infoBox ? infoBox.innerText : ''}`;
-                    const meta = parseMapMetadata(combinedText, regionName, playerLv);
-                    const locked = /locked|ล็อก|ยังไม่ปลด|req/i.test(combinedText) || !!pin.disabled;
-                    const canFarm = !locked && meta.fit !== 'hard';
-
-                    const key = normalizeMapName(meta.name);
-                    if (key) {
-                        scannedByKey.set(key, {
-                            ...meta,
-                            mapId: pin.dataset.map || pin.dataset.mapId || null,
-                            locked,
-                            canFarm
-                        });
-                    }
-                }
-            }
+        if (STATE.scanning) {
+            log('กำลังสแกนอยู่แล้ว');
+            return [];
         }
 
-        // 2) อ่านรายการแมพจาก DOM ที่เปิดอยู่ในหน้าแผนที่หรือรายการแมพ (.ol-map-row / ลิสต์ใน bigmap)
-        const visibleMapElements = queryAllAcrossDocs('.ol-map-row, [data-panel="bigmap"] li, [data-panel="bigmap"] button, [data-sq="map"] button, .bigmap-list > div, .map-list > div')
-            .filter(el => isVisible(el));
+        STATE.scanning = true;
+        let map = null;
+        let wasOpen = false;
+        let originalRegion;
+        try {
+            log('เริ่มสแกนแมพ...');
+            updateStatus('กำลังเปิดแผนที่โลก...');
 
-        for (const el of visibleMapElements) {
-            const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-            if (!txt || txt.length < 2 || txt.length > 120) continue;
-            if (/^(M|ปิด|Close|ยกเลิก|Cancel)$/i.test(txt)) continue;
+            const playerLv = getPlayerLevel();
+            const wikiPromise = fetchWikiMaps();
+            wasOpen = !!mapWindow();
+            map = await openWorldMap();
+            originalRegion = vis('button.tab.on[data-r]', map)?.dataset.r;
 
-            const meta = parseMapMetadata(txt, 'World Map', playerLv);
-            const key = normalizeMapName(meta.name);
-            if (!key || key.length < 2) continue;
+            const regions = [...map.querySelectorAll('button.tab[data-r]')]
+                .filter(b => b.getClientRects().length)
+                .map(b => ({ id: b.dataset.r, group: b.innerText.trim() }));
+            if (!regions.length) throw new Error('ไม่พบแท็บภูมิภาคในแผนที่โลก');
 
-            if (!scannedByKey.has(key)) {
-                const locked = /locked|ล็อก|ยังไม่ปลด/i.test(txt) || !!el.disabled;
-                scannedByKey.set(key, {
-                    ...meta,
-                    mapId: el.dataset?.map || el.dataset?.mapId || null,
-                    locked,
-                    canFarm: !locked && meta.fit !== 'hard'
+            const found = new Map();
+            for (const region of regions) {
+                try {
+                    if (mapWindow() !== map) throw new Error('แผนที่ถูกปิดระหว่างสแกน');
+                    updateStatus(`สแกนโซน ${region.group || region.id}...`);
+                    const tab = regionTab(map, region.id);
+                    const alreadyOn = !!tab?.classList.contains('on');
+                    tab?.click();
+                    await waitFor(() => regionTab(map, region.id)?.classList.contains('on'), 2500, 'เปิดภูมิภาคไม่ได้');
+                    if (!alreadyOn) await sleep(300);
+                    const pins = await waitFor(() => {
+                        const p = mapPins(map);
+                        return p.length && p;
+                    }, 2500, 'อ่านแผนที่ในภูมิภาคไม่ได้');
+
+                    const visited = new Set();
+
+                    const reselect = async path => {
+                        const pin = await waitFor(
+                            () => mapPins(map).find(p => p.dataset.map === path[0]), 3000, 'ไม่พบหมุดแมพ');
+                        await openMapDetails(map, pin);
+                        for (const id of path.slice(1)) {
+                            const d = await waitFor(
+                                () => dungeonButtons(map).find(b => b.dataset.map === id), 2500, 'ไม่พบทางเข้าดันเจี้ยน');
+                            await openMapDetails(map, d);
+                        }
+                    };
+
+                    const readBranch = async (button, parents) => {
+                        const id = button.dataset.map;
+                        const name = await openMapDetails(map, button);
+                        visited.add(id);
+                        const path = [...parents, id];
+                        if (vis('button[data-go="drops"]', map)) {
+                            found.set(name, {
+                                name, region: region.group || region.id, regionId: region.id, mapId: id, path,
+                                ...readMapStats(map), ...readWarpState(map, id)
+                            });
+                        }
+                        const children = dungeonButtons(map).map(c => c.dataset.map);
+                        let parentOpen = true;
+                        for (const childId of children) {
+                            if (visited.has(childId)) continue;
+                            if (!parentOpen) await reselect(path);
+                            const child = dungeonButtons(map).find(c => c.dataset.map === childId);
+                            if (!child) continue;
+                            await readBranch(child, path);
+                            parentOpen = false;
+                        }
+                    };
+
+                    for (const { dataset: { map: id } } of pins) {
+                        if (visited.has(id)) continue;
+                        const pin = mapPins(map).find(b => b.dataset.map === id);
+                        if (!pin) continue;
+                        try { await readBranch(pin, []); }
+                        catch (e) {
+                            if (!mapWindow()) throw e;
+                            log(`ข้ามหมุด ${id}: ${e.message}`);
+                        }
+                    }
+                } catch (e) {
+                    if (!mapWindow()) throw e;
+                    log(`ข้ามโซน ${region.group || region.id}: ${e.message}`);
+                }
+            }
+
+            if (!found.size) throw new Error('ไม่พบแผนที่ที่มีมอนสเตอร์');
+
+            const wikiById = await wikiPromise;
+            const wikiByName = new Map([...wikiById.values()].map(w => [exactKey(w.wikiName), w]));
+            const finalMaps = [];
+            for (const entry of found.values()) {
+                const wiki = wikiById.get(entry.mapId) || wikiByName.get(exactKey(entry.name)) || null;
+                const level = entry.level ?? wiki?.minLevel ?? null;
+                const maxLevel = entry.maxLevel ?? wiki?.maxLevel ?? level;
+                const levelText = entry.levelText ?? wiki?.levelText ?? null;
+
+                let fit = entry.fit;
+                if (!fit && playerLv !== null && level !== null) {
+                    const upper = maxLevel ?? level;
+                    if (playerLv >= level - 5 && playerLv <= upper + 8) fit = 'fit';
+                    else if (playerLv < level - 5) fit = 'hard';
+                    else fit = 'easy';
+                }
+                finalMaps.push({
+                    name: entry.name,
+                    region: entry.region,
+                    regionId: entry.regionId,
+                    mapId: entry.mapId,
+                    path: entry.path,
+                    level, maxLevel, levelText,
+                    expPct: entry.expPct,
+                    fit,
+                    locked: false,
+                    canFarm: fit !== 'hard',
+                    canWarp: entry.canWarp,
+                    warpReady: entry.warpReady,
+                    warpPrice: entry.warpPrice,
+                    inWiki: !!wiki,
+                    wikiName: wiki?.wikiName || null,
+                    secret: wiki?.secret || false,
+                    monsterIds: wiki?.monsterIds || []
                 });
             }
-        }
 
-        closeBigMap();
-
-        // 3) เทียบกับรายการแมพจาก Wiki (ถ้าในเกมเจอแมพ ให้เติมข้อมูล Wiki; ถ้า Wiki มีแมพเพิ่มที่ยังไม่ติดใน DOM ก็ระบุไว้ด้วย)
-        const finalMaps = [];
-        const matchedWikiKeys = new Set();
-
-        for (const [key, gameMap] of scannedByKey.entries()) {
-            let wikiMatch = wikiByKey.get(key) || null;
-            if (!wikiMatch) {
-                for (const [wk, wv] of wikiByKey.entries()) {
-                    if (wk.includes(key) || key.includes(wk)) {
-                        wikiMatch = wv;
-                        matchedWikiKeys.add(wk);
-                        break;
-                    }
-                }
-            } else {
-                matchedWikiKeys.add(key);
-            }
-
-            const level = gameMap.level ?? wikiMatch?.minLevel ?? null;
-            const maxLevel = gameMap.maxLevel ?? wikiMatch?.maxLevel ?? level;
-            const levelText = gameMap.levelText ?? wikiMatch?.levelText ?? null;
-
-            let fit = gameMap.fit;
-            if (!fit && playerLv !== null && level !== null) {
-                const upper = maxLevel ?? level;
-                if (playerLv >= level - 5 && playerLv <= upper + 8) fit = 'fit';
-                else if (playerLv < level - 5) fit = 'hard';
-                else fit = 'easy';
-            }
-
-            finalMaps.push({
-                ...gameMap,
-                level,
-                maxLevel,
-                levelText,
-                fit,
-                canFarm: !gameMap.locked && fit !== 'hard',
-                inWiki: !!wikiMatch
-            });
-        }
-
-        // เติมแมพจาก Wiki ที่ยังไม่พบใน DOM รอบแรก (เผื่อเป็นแมพที่ต้องค้นหา/วาร์ปไป)
-        for (const [wk, wv] of wikiByKey.entries()) {
-            if (matchedWikiKeys.has(wk)) continue;
-            let fit = null;
-            if (playerLv !== null && wv.minLevel !== null) {
-                const upper = wv.maxLevel ?? wv.minLevel;
-                if (playerLv >= wv.minLevel - 5 && playerLv <= upper + 8) fit = 'fit';
-                else if (playerLv < wv.minLevel - 5) fit = 'hard';
-                else fit = 'easy';
-            }
-
-            finalMaps.push({
-                name: wv.wikiName,
-                region: 'Wiki',
-                level: wv.minLevel,
-                maxLevel: wv.maxLevel,
-                levelText: wv.levelText,
-                expPct: null,
-                fit,
-                locked: false,
-                canFarm: fit !== 'hard',
-                inWiki: true
-            });
-        }
-
-        log(`สแกนเสร็จ: รวม ${finalMaps.length} แมพ (ในเกม ${scannedByKey.size} แมพ, Wiki ${wikiMaps.length} แมพ)`);
-        notify('AUTO_FARM_MAPS', { maps: finalMaps });
-        updateStatus('สแกนเสร็จ');
-        return finalMaps;
-    }
-
-    // =========================================================
-    // Actions (ไม่ใช้ยาเลือด/มานา)
-    // =========================================================
-    async function revive() {
-        updateStatus('ฟื้นตัว...');
-        const btn = findButtonContains('Return to Camp') || findButtonContains('กลับค่าย');
-        if (btn) {
-            btn.click();
-            await sleep(2000);
-        }
-    }
-
-    async function warpToCamp() {
-        updateStatus('วาร์ปกลับค่ายกลางป่า...');
-        await openBigMap();
-
-        const campPin = queryAllAcrossDocs('button.mw-pin, .mw-pin, .ol-map-row, button, [role="button"]').find(b => {
-            const label = (b.getAttribute?.('aria-label') || b.title || b.textContent || '');
-            return isVisible(b) && /Forest Camp|ค่ายกลางป่า/i.test(label);
-        });
-
-        if (campPin) {
-            campPin.click();
-            await sleep(800);
-        }
-
-        const warpBtn = queryFirstAcrossDocs('button[data-warp="camp"]') || findButton(/Warp|วาร์ป/i);
-        if (warpBtn && !warpBtn.disabled) {
-            warpBtn.click();
-            await sleep(2500);
-        } else {
-            closeBigMap();
-        }
-    }
-
-    async function sellMaterials() {
-        updateStatus('ขายของ...');
-
-        if (!/Camp|ค่าย/i.test(getCurrentMap())) {
-            await warpToCamp();
-        }
-
-        if (isAutoOn()) {
-            const autoBtn = queryFirstAcrossDocs('#sq button[data-a="autoT"], button[data-a="autoT"]');
-            if (autoBtn) { autoBtn.click(); await sleep(800); }
-        }
-
-        const shopBtn = queryFirstAcrossDocs('#sq button[data-a="B"], button[data-a="B"]');
-        if (shopBtn) { shopBtn.click(); await sleep(1500); }
-
-        const walkBtn = findButtonContains('Walk to Uncle Coco') || findButtonContains('พาไป');
-        if (walkBtn) {
-            walkBtn.click();
-            await sleep(5000);
-        }
-
-        const sellTab = queryFirstAcrossDocs('button[data-tab="sell"]');
-        if (sellTab && !sellTab.classList.contains('on')) {
-            sellTab.click();
-            await sleep(600);
-        }
-
-        const sellAllBtn = findButton(/Sell All|ขายทั้งหมด/i);
-        if (sellAllBtn) {
-            sellAllBtn.click();
-            await sleep(1000);
-
-            const confirmBtn = findButton(/Press again|กดอีกครั้ง|กดซ้ำ/i);
-            if (confirmBtn) {
-                confirmBtn.click();
-                await sleep(1500);
-            }
-        }
-
-        closeBigMap();
-        log('ขายของสำเร็จ');
-    }
-
-    async function repairEquipment() {
-        updateStatus('ซ่อมของ...');
-
-        if (!/Camp|ค่าย/i.test(getCurrentMap())) {
-            await warpToCamp();
-        }
-
-        if (isAutoOn()) {
-            const autoBtn = queryFirstAcrossDocs('#sq button[data-a="autoT"], button[data-a="autoT"]');
-            if (autoBtn) { autoBtn.click(); await sleep(800); }
-        }
-
-        const craftBtn = queryFirstAcrossDocs('#sq button[data-a="Y"], button[data-a="Y"]');
-        if (craftBtn) { craftBtn.click(); await sleep(1500); }
-
-        const repairBtn = findButton(/Repair All|ซ่อมทั้งหมด/i);
-        if (repairBtn) {
-            repairBtn.click();
-            await sleep(2000);
-        }
-
-        closeBigMap();
-        log('ซ่อมของสำเร็จ');
-    }
-
-    async function startAuto() {
-        updateStatus('เริ่ม AUTO...');
-
-        const autoBtn = queryFirstAcrossDocs('#sq button[data-a="auto"], button[data-a="auto"]') || findButton(/^AUTO$/i);
-        if (autoBtn) { autoBtn.click(); await sleep(1500); }
-
-        const startBtn = findButton(/Start Farming|เริ่มฟาร์ม/i);
-        if (startBtn) {
-            startBtn.click();
-            await sleep(2000);
-        }
-
-        log('AUTO เริ่มแล้ว');
-    }
-
-    // =========================================================
-    // Main Loop (ไม่ตรวจเช็กยาเลือด/มานา)
-    // =========================================================
-    async function farmLoop(loopId) {
-        while (STATE.running && STATE.loopId === loopId) {
+            log(`สแกนเสร็จ: รวม ${finalMaps.length} แมพ (ตรง Wiki ${finalMaps.filter(m => m.inWiki).length})`);
+            STATE.lastMaps = finalMaps;
+            notify('AUTO_FARM_MAPS', { maps: finalMaps, error: null });
+            updateStatus('สแกนเสร็จ');
+            return finalMaps;
+        } catch (err) {
+            log(`Scan failed: ${err.message}`);
+            notify('AUTO_FARM_MAPS', { maps: [], error: err.message });
+            updateStatus('สแกนล้มเหลว');
+            return [];
+        } finally {
             try {
-                if (isDead()) {
-                    await revive();
-                    await sleep(3000);
-                    STATE.retryCount = 0;
-                    continue;
+                if (map && mapWindow() === map) {
+                    if (wasOpen) regionTab(map, originalRegion)?.click();
+                    else closeWorldMap();
                 }
+            } catch (_) { }
+            STATE.scanning = false;
+        }
+    }
 
-                const weight = getWeight();
-                STATE.lastWeight = weight;
-                if (weight >= CONFIG.sellAtWeightPct) {
-                    await sellMaterials();
-                    STATE.retryCount = 0;
-                    continue;
-                }
+    // =========================================================
+    // Farm run: เลือกแมพ -> วาร์ป (ถ้าไม่ได้ก็เดิน) -> เปิด AUTO -> คอยเช็กน้ำหนัก/เลือด/ความทนทาน
+    // =========================================================
+    class StopFarm extends Error { }
+    class CharacterDown extends Error { }
+    let farmToken = 0;
+    const FOREST_CAMP_ZONE = /^(Forest Camp|Campfire Yard|Market Square|Guild Yard|Training Yard|Meeting Yard|Stargazing Hill|ค่ายกลางป่า|ลานตลาด|ลานกองไฟ)$/i;
+    const CAMP_TARGET = { name: 'Forest Camp', mapId: 'camp', regionId: 'woods', path: ['camp'] };
 
-                const durability = getDurability();
-                STATE.lastDurability = durability;
-                if (durability <= CONFIG.repairAtDurabilityPct) {
-                    await repairEquipment();
-                    STATE.retryCount = 0;
-                    continue;
-                }
+    function checkRun() {
+        if (!STATE.running || STATE.runToken !== farmToken) throw new StopFarm('stopped');
+        if (isDead()) throw new CharacterDown('ตัวละครล้ม');
+    }
 
-                if (!isAutoOn()) {
-                    updateStatus('AUTO หยุด · เริ่มใหม่...');
-                    await startAuto();
-                    STATE.retryCount = 0;
-                    continue;
-                }
+    const runWait = (read, timeoutMs, error, intervalMs = 150) =>
+        waitFor(() => { if (!STATE.running) throw new StopFarm('stopped'); return read(); }, timeoutMs, error, intervalMs);
 
-                updateStatus(`ฟาร์ม (${weight.toFixed(0)}% | ${durability}%)`);
-                await sleep(CONFIG.checkIntervalMs);
+    async function pause(ms) {
+        const end = performance.now() + ms;
+        while (performance.now() < end) {
+            if (!STATE.running) throw new StopFarm('stopped');
+            await sleep(Math.min(250, end - performance.now()));
+        }
+    }
 
-            } catch (err) {
-                STATE.lastError = err.message;
-                STATE.retryCount++;
-                log(`Error: ${err.message} (${STATE.retryCount}/${STATE.maxRetries})`);
+    function press(el, error) {
+        if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') throw new Error(error);
+        realClick(el);
+    }
 
-                if (STATE.retryCount >= CONFIG.maxRetries) {
-                    log('Retry ครบ · หยุด');
-                    STATE.running = false;
-                    updateStatus('หยุดหลัง retry');
-                } else {
-                    updateStatus(`Error · retry ${STATE.retryCount}/${STATE.maxRetries} ใน 10 วิ`);
-                    await sleep(CONFIG.retryDelayMs);
-                }
+    const gameWin = key => vis(`#sq [data-sq="${key}"]`);
+    const SHOP_KEYS = ['shop', 'shopbag', 'store'];
+    const hudAuto = () => vis('#sq button[data-a="autoT"]');
+    const gameMapId = () => window.NC?.game?.mapId || null;
+    const zoneName = () => vis('#sq [data-f="zone"]')?.textContent.trim() || '';
+    const inCamp = () => gameMapId() === 'camp' || FOREST_CAMP_ZONE.test(zoneName());
+    const weightPrompt = () => vis('#sq [data-sq="premstop"] button[data-pjs="walk"]');
+    const gameButtonBy = (pattern, scope = document) =>
+        [...scope.querySelectorAll('button')].find(b => b.getClientRects().length &&
+            getComputedStyle(b).visibility === 'visible' && pattern.test(b.innerText.trim()));
+
+    async function openGameWindow(action, key) {
+        if (gameWin(key)) return gameWin(key);
+        const selector = `#sq button[data-a="${action}"]`;
+        if (!vis(selector)) press(vis('#sq button[data-a="menu"]'), 'ไม่พบเมนูเกม กรุณาเข้าเล่นก่อน');
+        const item = await runWait(() => vis(selector), 2500, 'ไม่พบปุ่มในเมนูเกม (' + action + ')');
+        press(item, 'เปิดเมนูเกมไม่ได้');
+        return runWait(() => gameWin(key), 3000, 'หน้าต่างเกมไม่เปิด (' + key + ')');
+    }
+
+    function closeGameWindow(key) {
+        const win = gameWin(key);
+        const close = win && vis('[data-sqb="close"]', win);
+        if (close) {
+            const handled = !close.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, buttons: 1 }));
+            if (!handled && close.isConnected && gameWin(key) === win) close.click();
+        }
+    }
+
+    async function ensureAutoOff() {
+        if (!isAutoOn()) return;
+        press(hudAuto(), 'หยุด AUTO ไม่ได้');
+        await runWait(() => !isAutoOn(), 2500, 'เกมยังไม่หยุด AUTO');
+    }
+
+    async function selectMapEntry(map, target) {
+        const path = Array.isArray(target.path) && target.path.length ? target.path : [target.mapId];
+        if (target.regionId && !regionTab(map, target.regionId)?.classList.contains('on')) {
+            const tab = regionTab(map, target.regionId);
+            if (tab) {
+                tab.click();
+                await runWait(() => regionTab(map, target.regionId)?.classList.contains('on'), 2500, 'เปิดภูมิภาคไม่ได้');
+                await pause(300);
             }
         }
+        const pin = await runWait(() => mapPins(map).find(p => p.dataset.map === path[0]), 3000,
+            'ไม่พบหมุดแมพ ' + target.name + ' ในแผนที่');
+        await openMapDetails(map, pin);
+        for (const id of path.slice(1)) {
+            const child = await runWait(() => dungeonButtons(map).find(b => b.dataset.map === id), 2500,
+                'ไม่พบทางเข้า ' + id);
+            await openMapDetails(map, child);
+        }
+        return path[path.length - 1];
+    }
+
+    // ---- วาร์ป: ส่งคำสั่งเข้าเกมตรง ๆ · ลอง 3 รอบก่อนจะเดิน ----
+    const WARP_ROUNDS = 3;
+    const WARP_TEMP_REFUSAL = /^(?:character cannot travel|ตอนนี้ย้ายแมพไม่ได้ ลองใหม่อีกครั้ง)[.!]?$/i;
+    let travelTemplate = null;
+    let ownSend = false;
+
+    function ensureTravelSniffer(world) {
+        if (world.__autoFarmSniffer) return;
+        const original = world.send;
+        world.send = function (action, ...rest) {
+            try {
+                if (!ownSend && action?.action === 'travel' && typeof action.mapId === 'string') {
+                    travelTemplate = JSON.parse(JSON.stringify(action));
+                    const extra = Object.keys(travelTemplate).filter(k => k !== 'action' && k !== 'mapId');
+                    log('จำรูปแบบคำสั่งวาร์ปแล้ว' + (extra.length ? ' (มีฟิลด์เพิ่ม: ' + extra.join(', ') + ')' : ''));
+                }
+            } catch (_) { }
+            return original.call(this, action, ...rest);
+        };
+        world.__autoFarmSniffer = true;
+    }
+
+    function hpRatio() {
+        const m = vis('#sq [data-f="hpt"]')?.textContent.trim().match(/^(\d[\d,]*)\s*\/\s*(\d[\d,]*)$/);
+        if (!m) return null;
+        const max = Number(m[2].replaceAll(',', ''));
+        return max > 0 ? Number(m[1].replaceAll(',', '')) / max : null;
+    }
+
+    function getHpPct() {
+        const ratio = hpRatio();
+        if (ratio === null || !Number.isFinite(ratio)) return 100;
+        return ratio * 100;
+    }
+
+    function isHpLow() {
+        const limit = Number(CONFIG.lowHpPct);
+        if (!Number.isFinite(limit) || limit <= 0) return false;
+        const m = vis('#sq [data-f="hpt"]')?.textContent.trim().match(/^(\d[\d,]*)\s*\/\s*(\d[\d,]*)$/);
+        if (!m) return false;
+        const max = Number(m[2].replaceAll(',', ''));
+        if (max <= 0) return false;
+        return (Number(m[1].replaceAll(',', '')) / max) * 100 < limit;
+    }
+
+    function hpReadyPct() {
+        const v = Number(CONFIG.standUpHpPct);
+        return Number.isFinite(v) ? Math.min(100, Math.max(1, v)) : 100;
+    }
+
+    // รอจนเลือดถึงเกณฑ์ที่ตั้งไว้ (ไม่ต้องเต็ม 100% เพราะพาสซิฟบางตัวทำให้เลือดลดตลอดเวลา)
+    async function waitHpFull(label, maxMs = 90000) {
+        const end = performance.now() + maxMs;
+        for (; ;) {
+            checkRun();
+            const ratio = hpRatio();
+            const need = Math.min(hpReadyPct(), 99.9);
+            if (ratio === null || ratio * 100 >= need) return;
+            if (performance.now() >= end) { log('รอเลือดถึง ' + hpReadyPct() + '% เกินเวลา · วาร์ปต่อ'); return; }
+            updateStatus('รอเลือดถึง ' + hpReadyPct() + '% ก่อนวาร์ปไป ' + label + ' · HP ' + vis('#sq [data-f="hpt"]').textContent.trim());
+            await pause(500);
+        }
+    }
+
+    async function directWarp(id) {
+        const world = window.NC?.OnlineWorld;
+        if (!world || typeof world.send !== 'function') return 'unavailable';
+        ensureTravelSniffer(world);
+
+        const command = travelTemplate ? { ...travelTemplate, mapId: id } : { action: 'travel', mapId: id };
+        let state = 'pending';
+        const canWatch = typeof world.refusalOf === 'function' && Array.isArray(world.eventHooks);
+        const onResult = event => {
+            try { if (!world.refusalOf(command, event)) return; } catch (_) { return; }
+            state = WARP_TEMP_REFUSAL.test(String(event?.message || '').trim()) ? 'temporary-refusal' : 'refused';
+        };
+        if (canWatch) world.eventHooks.push(onResult);
+        try {
+            ownSend = true;
+            try { world.send(command); } finally { ownSend = false; }
+            const deadline = performance.now() + 10000;
+            while (performance.now() < deadline) {
+                if (!STATE.running) throw new StopFarm('stopped');
+                if (gameMapId() === id && !window.NC?.game?.warping) return 'arrived';
+                if (state !== 'pending') return state;
+                await sleep(150);
+            }
+            return gameMapId() === id ? 'arrived' : 'no-effect';
+        } finally {
+            if (canWatch) {
+                const i = world.eventHooks.indexOf(onResult);
+                if (i >= 0) world.eventHooks.splice(i, 1);
+            }
+        }
+    }
+
+    async function warpViaMapWindow(target, id) {
+        const map = await openWorldMap();
+        try {
+            const selected = await selectMapEntry(map, target);
+            const offer = () => {
+                const panel = mapWindow();
+                const b = panel && vis(`button[data-warp="${CSS.escape(selected)}"]`, panel);
+                return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' &&
+                    /^(?:Warp|วาร์ป)\s*·?\s*(?:\d+(?:,\d{3})*|Free|ฟรี)$/i.test(b.innerText.trim()) && b;
+            };
+            let button = offer();
+            if (!button) {
+                try { button = await runWait(offer, 1500, 'x'); }
+                catch (e) { if (e instanceof StopFarm) throw e; button = null; }
+            }
+            if (!button) return 'refused';
+            updateStatus('วาร์ปผ่านแผนที่ · ' + button.innerText.trim().replace(/\s+/g, ' '));
+            press(button, 'กดวาร์ปไม่ได้');
+            try {
+                await runWait(() => gameMapId() === id, 10000, 'วาร์ปยังไม่ถึง');
+                return 'arrived';
+            } catch (e) {
+                if (e instanceof StopFarm) throw e;
+                return 'no-effect';
+            }
+        } finally {
+            try { if (mapWindow()) closeWorldMap(); } catch (_) { }
+        }
+    }
+
+    async function tryWarp(target, id, { requireFullHp = true } = {}) {
+        for (let round = 1; round <= WARP_ROUNDS; round++) {
+            if (requireFullHp) {
+                await waitHpFull(target.name);
+            }
+            updateStatus(`กำลังวาร์ปไป ${target.name} (รอบ ${round}/${WARP_ROUNDS})`);
+            let outcome = await directWarp(id);
+            if (outcome === 'no-effect' || outcome === 'unavailable') outcome = await warpViaMapWindow(target, id);
+            if (outcome === 'arrived' || inCamp()) { await pause(600); return true; }
+            log(`วาร์ปรอบ ${round}/${WARP_ROUNDS} ไม่สำเร็จ (${outcome})`);
+            if (round < WARP_ROUNDS) await pause(outcome === 'temporary-refusal' ? 3000 : 2000);
+        }
+        return false;
+    }
+
+    async function walkToMap(target, id) {
+        updateStatus('กำลังเดินไป ' + target.name);
+        const map = await openWorldMap();
+        const selected = await selectMapEntry(map, target);
+        press(vis('button[data-go="drops"]', map), 'ไม่พบปุ่มรายละเอียดแมพ');
+        await runWait(() => vis(`button[data-mdmap="${CSS.escape(selected)}"]`, map), 3000, 'ไม่พบหน้ารายละเอียดแมพที่จะเดินไป');
+        const tab = vis(`button[data-mdmap="${CSS.escape(selected)}"]`, map);
+        if (tab && !tab.classList.contains('on')) tab.click();
+        const go = await runWait(() => gameButtonBy(/^(?:Go there|พาไปที่นั่น|ไปเลย)$/i, map), 3000, 'ไม่พบปุ่ม Go there');
+        press(go, 'กดเดินไปไม่ได้');
+        await pause(400);
+        closeWorldMap();
+
+        const deadline = performance.now() + 180000;
+        while (performance.now() < deadline) {
+            checkRun();
+            if (gameMapId() === id || (id === 'camp' && inCamp())) { await pause(500); if (mapWindow()) closeWorldMap(); return; }
+            if (mapWindow()) closeWorldMap();
+            await pause(500);
+        }
+        throw new Error('ยังยืนยันว่าเดินถึง ' + target.name + ' ไม่ได้ (map=' + gameMapId() + ')');
+    }
+
+    async function goToMap(target, { allowWarp = true, requireFullHp = true } = {}) {
+        const id = target.mapId || target.path?.[target.path.length - 1];
+        if (gameMapId() === id || (id === 'camp' && inCamp())) return;
+        if (allowWarp && target.canWarp === false) {
+            log(target.name + ' ยังไม่ปลดล็อกวาร์ป · เดินแทน');
+            allowWarp = false;
+        }
+        if (allowWarp) {
+            if (await tryWarp(target, id, { requireFullHp })) return;
+            log('วาร์ปไม่ได้ครบ ' + WARP_ROUNDS + ' รอบ · เดินแทน');
+        }
+        await walkToMap(target, id);
+    }
+
+    // ---- ปุ่ม "พักฟื้น" (button[data-a="rest"]) เมื่ออยู่ในแคมป์ ----
+    function findSitButton() {
+        // เกมมีปุ่ม data-a="rest" 2 ตัว (ตัวแรก display:none) ต้องเลือกตัวที่มองเห็นอยู่
+        const restBtn = vis('#sq button[data-a="rest"]') || vis('button[data-a="rest"]');
+        if (restBtn && !restBtn.disabled && restBtn.getAttribute('aria-disabled') !== 'true') {
+            return restBtn;
+        }
+
+        return queryAllAcrossDocs('button, [role="button"]').find(b => {
+            if (!isVisible(b) || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+            const label = [
+                b.innerText || '',
+                b.textContent || '',
+                b.getAttribute('aria-label') || '',
+                b.title || ''
+            ].join(' ').replace(/\s+/g, ' ').trim();
+            return /^(?:พักฟื้น|Sit|Rest|นั่ง|นั่งพัก|พักผ่อน)(?:\b|\s|$)/i.test(label);
+        });
+    }
+
+    // เกมเก็บสถานะนั่งไว้ที่ NC.game.player.sit (true = นั่ง, false = ยืน)
+    const sitStateReliable = () => typeof window.NC?.game?.player?.sit === 'boolean';
+
+    function isSittingState() {
+        const sit = window.NC?.game?.player?.sit;
+        if (typeof sit === 'boolean') return sit;
+        const restBtn = queryFirstAcrossDocs('#sq button[data-a="rest"], button[data-a="rest"]');
+        if (restBtn) {
+            if (
+                restBtn.classList.contains('on') ||
+                restBtn.classList.contains('active') ||
+                restBtn.classList.contains('is-active') ||
+                restBtn.getAttribute('aria-pressed') === 'true' ||
+                restBtn.dataset.active === '1'
+            ) {
+                return true;
+            }
+        }
+        const player = window.NC?.game?.player;
+        if (player && ['sit', 'sitting', 'resting', 'seated', 'isSitting', 'isResting'].some(k => player[k] === true || player[k] === 1)) return true;
+        return Boolean(queryFirstAcrossDocs('#sq [data-f="sit"].on, #sq .sitting, [data-sitting="true"]'));
+    }
+
+    let lastSitPress = 0;
+    async function tryPressSit() {
+        if (isSittingState()) return true;
+        // ปุ่มนี้สลับ นั่ง/ลุก · ถ้าอ่านสถานะจากหน้าจอไม่ได้ การกดซ้ำถี่ ๆ จะทำให้ลุกก่อนเลือดถึงเกณฑ์
+        if (performance.now() - lastSitPress < (sitStateReliable() ? 3000 : 15000)) return true;
+        const btn = findSitButton();
+        if (!btn) return false;
+        const label = (btn.getAttribute('aria-label') || btn.title || btn.innerText || 'พักฟื้น').trim();
+        log('กดปุ่มนั่งฟื้นพลัง: ' + label);
+        press(btn, 'กดปุ่มพักฟื้นไม่ได้');
+        lastSitPress = performance.now();
+        await pause(300);
+        return true;
+    }
+
+    // ลุกขึ้นเมื่อเลือดถึงเกณฑ์ (ทำเฉพาะเมื่ออ่านออกว่ากำลังนั่งอยู่จริง ไม่งั้นการกดจะกลายเป็นนั่งซ้ำ)
+    async function tryStandUp() {
+        if (!isSittingState()) return;
+        const btn = findSitButton();
+        if (!btn) return;
+        log('เลือดถึงเกณฑ์แล้ว · ลุกขึ้น');
+        press(btn, 'กดลุกไม่ได้');
+        lastSitPress = performance.now();
+        await pause(300);
+    }
+
+    // ---- กลับแคมป์ทันทีเมื่อเลือดต่ำกว่า % แล้วกดปุ่มพักฟื้น ----
+    async function lowHpTrip(farmTarget) {
+        const pct = Math.round(getHpPct());
+        const lowPct = Number(CONFIG.lowHpPct);
+        const standPct = Math.min(100, Math.max(hpReadyPct(), lowPct + 1));
+        log(`เลือดต่ำกว่าเกณฑ์ (${pct}% < ${lowPct}%) · กำลังกลับแคมป์ · จะลุกเมื่อถึง ${standPct}%`);
+        await ensureAutoOff();
+        lastSitPress = 0;
+
+        if (!inCamp()) {
+            updateStatus(`เลือดต่ำ (${pct}%) · กำลังกลับแคมป์`);
+            await goToMap(CAMP_TARGET, { allowWarp: true, requireFullHp: false });
+        }
+
+        await tryPressSit();
+
+        const deadline = performance.now() + 120000;
+        let nextSitTry = performance.now() + 3000;
+        let reached = false;
+        while (performance.now() < deadline) {
+            checkRun();
+            const curPct = getHpPct();
+            if (curPct >= standPct || curPct >= 99.9) { reached = true; break; }
+            if (performance.now() >= nextSitTry) {
+                await tryPressSit();
+                nextSitTry = performance.now() + (sitStateReliable() ? 1500 : 4000);
+            }
+            const hpTxt = vis('#sq [data-f="hpt"]')?.textContent.trim() || `${Math.round(curPct)}%`;
+            updateStatus(`อยู่ในแคมป์ (พักฟื้น) · HP ${hpTxt} · ลุกที่ ${standPct}%`);
+            await pause(500);
+        }
+
+        if (!reached) log(`รอเลือดถึง ${standPct}% เกินเวลา · ไปต่อ`);
+        await tryStandUp();
+        if (farmTarget) updateStatus(`เลือด ${Math.round(getHpPct())}% · กลับไป ${farmTarget.name}`);
+    }
+
+    async function startFarming() {
+        updateStatus('กำลังเปิด AUTO');
+        const panel = await openGameWindow('auto', 'auto');
+        const control = selector => { const w = gameWin('auto'); return w && vis(selector, w); };
+        if (panel.querySelector('[data-f="cols"]') && !vis('[data-f="cols"]', panel)) {
+            press(vis('button[data-sqb="fold"]', panel), 'ขยายหน้าต่าง Auto Farm ไม่ได้');
+        }
+        const rangeSel = '[data-af][data-range="map"]';
+        const rangeBtn = await runWait(() => control(rangeSel), 3500, 'ไม่พบตัวเลือก Whole Map');
+        if (!control(rangeSel + '.on')) press(rangeBtn, 'เลือก Whole Map ไม่ได้');
+        await runWait(() => control(rangeSel + '.on'), 2500, 'เกมยังไม่เลือก Whole Map');
+
+        const all = await runWait(() => control('[data-mon]') && control('button[data-af][data-all="on"]:enabled'),
+            3500, 'เกมยังไม่แสดงรายการมอนสเตอร์');
+        press(all, 'เลือกมอนสเตอร์ทั้งหมดไม่ได้');
+        await runWait(() => {
+            const mons = [...(gameWin('auto')?.querySelectorAll('[data-mon]') || [])];
+            return mons.length && mons.every(m => m.querySelector('.ck.on'));
+        }, 2500, 'เกมยังเลือกมอนสเตอร์ไม่ครบ');
+
+        const start = await runWait(() => control('button[data-p3="go"]:enabled'), 3500, 'ปุ่ม Start Farming ยังใช้งานไม่ได้');
+        press(start, 'กด Start Farming ไม่ได้');
+        await runWait(isAutoOn, 3500, 'เกมไม่ได้เริ่ม AUTO');
+        closeGameWindow('auto');
+        await runWait(() => !gameWin('auto'), 2500, 'ปิดหน้าต่าง Auto Farm ไม่สำเร็จ');
+    }
+
+    // ---- เดินไปหาลุงโกโก้ก่อน แล้วค่อยกดปุ่มขายวัสดุทั้งหมด ----
+    const readNum = s => { const n = Number(String(s ?? '').replaceAll(',', '')); return Number.isFinite(n) ? n : null; };
+    const shopWin = () => gameWin('shop');
+
+    async function walkToUncleCoco(shop) {
+        const walkCocoBtn = () => {
+            const s = shopWin() || shop;
+            if (!s) return null;
+            return vis('button[data-walk="1"]', s) ||
+                gameButtonBy(/พาเดินไปหาลุงโกโก้|Walk to Uncle Coco|พาไป.*ลุงโกโก้/i, s);
+        };
+
+        const btn = walkCocoBtn();
+        if (!btn) return;
+
+        updateStatus('กำลังเดินไปหาลุงโกโก้...');
+        log('กดปุ่มเดินไปหาลุงโกโก้: ' + (btn.innerText || '').trim());
+        press(btn, 'กดเดินไปหาลุงโกโก้ไม่ได้');
+        await runWait(() => {
+            const s = shopWin();
+            return Boolean(s && !walkCocoBtn());
+        }, 150000, 'ยังเดินไปไม่ถึงร้านลุงโกโก้', 400);
+        await pause(400);
+    }
+
+    async function sellTrip() {
+        await ensureAutoOff();
+        if (!inCamp()) {
+            updateStatus('กำลังกลับค่ายเพื่อขาย');
+            await goToMap(CAMP_TARGET);
+        }
+
+        updateStatus('กำลังเปิดหน้าร้านลุงโกโก้');
+        const shop = await openGameWindow('B', 'shop');
+        const sellTab = vis('button[data-tab="sell"]', shop);
+        if (sellTab && !sellTab.classList.contains('on')) {
+            press(sellTab, 'เปิดแท็บขายไม่ได้');
+            await pause(300);
+        }
+
+        await walkToUncleCoco(shop);
+
+        const shopReady = await openGameWindow('B', 'shop');
+        const sellTabReady = vis('button[data-tab="sell"]', shopReady);
+        if (sellTabReady && !sellTabReady.classList.contains('on')) {
+            press(sellTabReady, 'เปิดแท็บขายไม่ได้');
+            await pause(250);
+        }
+
+        const sellAll = () => {
+            const s = shopWin();
+            return s && vis('button[data-sellall="1"], button[data-sellall]', s);
+        };
+        const amountOf = b => readNum(b?.innerText.match(/([\d,]+)\s*$/)?.[1]);
+
+        const sale = await runWait(() => {
+            const b = sellAll();
+            return b && !b.disabled && b;
+        }, 60000, 'ปุ่มขายวัสดุทั้งหมดยังไม่พร้อมใช้งาน', 300);
+
+        const amount = amountOf(sale);
+        if (!amount) throw new Error('ร้านแสดงยอดขายเป็น 0 กรุณาตรวจวัสดุหรือฝากของในคลัง');
+
+        const before = getWeight();
+        updateStatus('กำลังกดขายวัสดุทั้งหมด (' + amount.toLocaleString() + ' เหรียญ)');
+        press(sale, 'กดปุ่มขายวัสดุทั้งหมดไม่ได้');
+
+        const confirm = await runWait(() => {
+            const b = sellAll();
+            return b && !b.disabled && /Press again|กดอีกครั้ง|กดซ้ำ/i.test(b.innerText) && amountOf(b) === amount && b;
+        }, 2000, 'เกมไม่แสดงปุ่มยืนยันการขาย', 60);
+        press(confirm, 'ยืนยันการขายวัสดุทั้งหมดไม่ได้');
+
+        await runWait(() => getWeight() < before, 7000, 'ยังยืนยันไม่ได้ว่าน้ำหนักลดหลังขาย', 150);
+
+        for (const key of SHOP_KEYS) { if (gameWin(key)) closeGameWindow(key); }
+        await runWait(() => !SHOP_KEYS.some(gameWin), 4000, 'ปิดหน้าร้านไม่สำเร็จ', 250);
+        log('ขายวัสดุทั้งหมดเสร็จ น้ำหนัก ' + Math.round(getWeight()) + '%');
+
+        if (getWeight() >= CONFIG.sellAtWeightPct) {
+            throw new Error('ขายแล้วแต่น้ำหนักยังถึง ' + CONFIG.sellAtWeightPct + '% กรุณาฝากของในคลัง');
+        }
+    }
+
+    // ---- ซ่อมอุปกรณ์ที่ช่างตีเหล็กในค่าย ----
+    function weaponDurabilityLow() {
+        const limit = CONFIG.repairAtDurabilityPct;
+        return [...document.querySelectorAll('button')].some(b => {
+            if (b.innerText.trim() !== 'Repair' || !b.getClientRects().length || getComputedStyle(b).visibility !== 'visible') return false;
+            const m = (b.parentElement?.parentElement?.innerText || '').match(/\bWeapon durability\s+(\d{1,3})\s*%/i);
+            return !!m && Number(m[1]) <= limit;
+        });
+    }
+
+    async function repairTrip() {
+        await ensureAutoOff();
+        if (!inCamp()) {
+            updateStatus('กำลังกลับค่ายเพื่อซ่อม');
+            await goToMap(CAMP_TARGET);
+        }
+        updateStatus('กำลังซ่อมอุปกรณ์');
+        const craft = () => gameWin('craft');
+        const ctl = sel => { const w = craft(); return w && vis(sel, w); };
+        const repairAll = () => ctl('button[data-durfix="1"]');
+        const walkSmith = () => ctl('button[data-durwalk="1"]');
+        const nothing = b => /^Nothing to repair$/i.test(b?.innerText.trim() || '');
+
+        await openGameWindow('Y', 'craft');
+        if (!repairAll()) {
+            const tab = await runWait(() => ctl('button[data-cgo="repair"]'), 2500, 'ไม่พบแท็บ Repair');
+            press(tab, 'เปิดแท็บ Repair ไม่ได้');
+        }
+        let button = await runWait(repairAll, 2500, 'เกมยังไม่แสดงรายการซ่อม', 100);
+        const walk = walkSmith();
+        if (walk && !nothing(button)) {
+            press(walk, 'เดินไปหาช่างไม่ได้');
+            button = await runWait(() => !walkSmith() && repairAll(), 25000, 'ยังเดินไปไม่ถึงช่างตีเหล็ก', 300);
+        }
+        if (!nothing(button)) {
+            const quote = button.innerText.trim().match(/^Repair all\s*·\s*(\d+)\s+items?\s*·\s*([\d,]+)\s+coins?$/i);
+            if (!quote || !Number(quote[1])) throw new Error('อ่านจำนวนอุปกรณ์หรือราคาซ่อมไม่ได้');
+            log('ซ่อม ' + quote[1] + ' ชิ้น · ' + quote[2] + ' เหรียญ');
+            press(button, 'กด Repair all ไม่ได้');
+            await runWait(() => nothing(repairAll()), 7000, 'ยังยืนยันว่าซ่อมครบไม่ได้', 150);
+        }
+        closeGameWindow('craft');
+        await runWait(() => !craft(), 3000, 'ปิดหน้า Repair ไม่สำเร็จ', 250);
+    }
+
+    // ---- ฟื้นตัวละคร (Return to Camp) ----
+    async function revive() {
+        updateStatus('ตัวละครล้ม · กำลังกลับค่าย');
+        const readyAgain = () => !isDead() && !!hudAuto() && gameMapId() !== null;
+        const deadline = performance.now() + 60000;
+        let nextClick = 0;
+        while (performance.now() < deadline) {
+            if (!STATE.running) throw new StopFarm('stopped');
+            const btn = gameButtonBy(/^(?:Return to Camp|กลับค่าย|กลับไปที่ค่าย)(?=$|[\s(\d])/i);
+            if (!btn) { if (readyAgain()) return; }
+            else if (!btn.disabled && performance.now() >= nextClick) { btn.click(); nextClick = performance.now() + 5000; }
+            await sleep(300);
+        }
+        throw new Error('ยังฟื้นตัวละครไม่สำเร็จ');
+    }
+
+    // ---- ลูปหลัก ----
+    async function farmLoop(token, target) {
+        let failures = 0;
+        while (STATE.running && STATE.runToken === token) {
+            try {
+                checkRun();
+                if (!hudAuto() || gameMapId() === null) { updateStatus('รอเข้าเกม...'); await pause(1000); continue; }
+
+                const weightHit = getWeight() >= CONFIG.sellAtWeightPct || !!weightPrompt();
+                if (weightHit) { await sellTrip(); failures = 0; continue; }
+                if (isHpLow()) { await lowHpTrip(target); failures = 0; continue; }
+                if (weaponDurabilityLow()) { await repairTrip(); failures = 0; continue; }
+
+                if (gameMapId() !== target.mapId) { await goToMap(target); failures = 0; continue; }
+                if (!isAutoOn()) { await startFarming(); failures = 0; continue; }
+
+                updateStatus('กำลังฟาร์มที่ ' + target.name);
+                await pause(CONFIG.checkIntervalMs > 2000 ? 2000 : CONFIG.checkIntervalMs);
+            } catch (err) {
+                if (err instanceof StopFarm || STATE.runToken !== token) break;
+                if (err instanceof CharacterDown) {
+                    try { await revive(); } catch (e) { if (e instanceof StopFarm) break; log('revive: ' + e.message); }
+                    continue;
+                }
+                failures++;
+                STATE.retryCount = failures;
+                STATE.lastError = err.message;
+                log(`ผิดพลาด (${failures}/${STATE.maxRetries}): ${err.message}`);
+                try { if (mapWindow()) closeWorldMap(); } catch (_) { }
+                if (failures >= STATE.maxRetries) {
+                    updateStatus('หยุด: ' + err.message);
+                    STATE.running = false;
+                    break;
+                }
+                updateStatus('ลองใหม่: ' + err.message);
+                try { await pause(CONFIG.retryDelayMs > 5000 ? 5000 : CONFIG.retryDelayMs); } catch (_) { break; }
+            }
+        }
+        if (STATE.runToken === token) { STATE.running = false; updateStatus('หยุดทำงาน'); }
+    }
+
+    // ---- ส่งน้ำหนัก/ความทนทานไปแสดงบนแถบเหนือหน้าต่างเกม ----
+    function readStats() {
+        const wt = vis('#sq [data-f="wt"]')?.textContent.replaceAll(',', '').match(/(\d+)\s*\/\s*(\d+)/);
+        const dur = (() => {
+            for (const b of document.querySelectorAll('button')) {
+                if (b.innerText.trim() !== 'Repair' || !b.getClientRects().length) continue;
+                const m = (b.parentElement?.parentElement?.innerText || '').match(/\bWeapon durability\s+(\d{1,3})\s*%/i);
+                if (m) return Number(m[1]);
+            }
+            return null;
+        })();
+        const hp = vis('#sq [data-f="hpt"]')?.textContent.replaceAll(',', '').match(/(\d+)\s*\/\s*(\d+)/);
+        return {
+            hpNow: hp ? Number(hp[1]) : null,
+            hpMax: hp ? Number(hp[2]) : null,
+            hpPct: hp && Number(hp[2]) > 0 ? Math.round(Number(hp[1]) / Number(hp[2]) * 100) : null,
+            sitting: isSittingState(),
+            weightNow: wt ? Number(wt[1]) : null,
+            weightMax: wt ? Number(wt[2]) : null,
+            weightPct: wt && Number(wt[2]) > 0 ? Math.round(Number(wt[1]) / Number(wt[2]) * 100) : null,
+            weaponDurability: dur
+        };
+    }
+    if (!window.__autoFarmStatsTimer) {
+        window.__autoFarmStatsTimer = setInterval(() => { try { notify('AUTO_FARM_STATS', { stats: readStats() }); } catch (_) { } }, 2000);
     }
 
     // =========================================================
     // Public API
     // =========================================================
     window.AutoFarm = {
-        scanMaps: async function () {
-            try {
-                return await scanMaps();
-            } catch (err) {
-                log(`Scan failed: ${err.message}`);
-                return [];
-            }
+        scanMaps: function () {
+            return scanMaps();
         },
-        start: function (mapName) {
-            if (STATE.running) {
-                log('กำลังทำงานอยู่');
+        start: function (target) {
+            if (STATE.running) return false;
+            if (typeof target === 'string') target = (STATE.lastMaps || []).find(m => m.name === target) || null;
+            if (!target || !target.mapId) {
+                log('start: ไม่มีข้อมูลแมพ (ต้องสแกนแมพก่อน)');
+                updateStatus('เริ่มไม่ได้: ไม่มีข้อมูลแมพ');
                 return false;
             }
-            STATE.mapName = mapName || 'ไร่ฟักทอง';
+            STATE.mapName = target.name;
             STATE.running = true;
             STATE.retryCount = 0;
-            STATE.loopId++;
+            STATE.lastError = '';
+            STATE.runToken = ++farmToken;
             updateStatus('เริ่มทำงาน...');
-            farmLoop(STATE.loopId);
+            farmLoop(STATE.runToken, target);
             return true;
         },
         stop: function () {
             STATE.running = false;
-            STATE.loopId++;
+            STATE.runToken = ++farmToken;
             updateStatus('หยุดทำงาน');
             log('หยุด AutoFarm');
         },
@@ -701,5 +1167,5 @@
         }
     };
 
-    log('AutoFarm v1.2 พร้อมใช้งาน (รองรับ bigmap + iframe + เทียบ Wiki, ไม่ใช้ยา)');
+    log('AutoFarm v1.10 พร้อมใช้งาน');
 })();

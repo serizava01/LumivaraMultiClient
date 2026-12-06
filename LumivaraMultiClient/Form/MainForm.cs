@@ -504,7 +504,7 @@ namespace LumivaraMultiClient.Forms
         }
         private void ChkNetworkLog_CheckedChanged(object sender, EventArgs e)
         {
-           
+
             if (isLoadingNetworkLog || chkNetworkLog == null) return;
 
             WebViewManager.NetworkLoggingEnabled = chkNetworkLog.Checked;
@@ -744,7 +744,7 @@ namespace LumivaraMultiClient.Forms
             isGlobalMute = savedMute;
             WebViewManager.DiagnosticLoggingEnabled = savedLog;
             WebViewManager.NetworkLoggingEnabled = savedNetLog;
-            WebViewManager.DatabaseLoggingEnabled = savedDbLog; 
+            WebViewManager.DatabaseLoggingEnabled = savedDbLog;
 
             InitializeClientCountSelector();
             SetClientCountComboValue();
@@ -756,6 +756,10 @@ namespace LumivaraMultiClient.Forms
             isLoadingNetworkLog = true;
             if (chkNetworkLog != null) chkNetworkLog.Checked = savedNetLog;
             isLoadingNetworkLog = false;
+
+            isLoadingDatabaseLog = true;
+            if (chkDatabaseLog != null) chkDatabaseLog.Checked = savedDbLog;
+            isLoadingDatabaseLog = false;
 
             UpdateMuteUI();
             _pendingActiveProfiles = activeProfiles;
@@ -806,9 +810,9 @@ namespace LumivaraMultiClient.Forms
             var gc = runningClients[selectedProfileId];
             return await gc.ScanMapsAsync();
         }
-        private void MainForm_Load(object sender, EventArgs e) 
+        private void MainForm_Load(object sender, EventArgs e)
         {
-            
+
 
         }
     }

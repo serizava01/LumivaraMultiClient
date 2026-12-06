@@ -3,6 +3,7 @@ using LumivaraMultiClient.Models;
 using LumivaraMultiClient.Services;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -60,10 +61,57 @@ namespace LumivaraMultiClient.Controls
         private Button btnCardLook;
         private CheckBox chkAutoRefresh;
         private CheckBox chkQoL;
+        private CheckBox chkComand;
         private Label lblTitle;
         private Label lblQoLHint;
         private Button btnAutoFarm;
         private bool isAutoFarmRunning = false;
+        private bool IsCommandRunning = false;
+        private AutoFarmSettingsForm autoFarmDialog;
+        private Label lblStats;
+
+        // รายชื่อแมพที่สแกนล่าสุด เก็บไว้ในหน่วยความจำ + ไฟล์ เพื่อไม่ต้องสแกนใหม่ทุกครั้งที่เปิดหน้าต่างตั้งค่า
+        private static List<JsonElement> sharedMapCache = new List<JsonElement>();
+        private static bool mapCacheLoaded;
+        private static readonly string MapCachePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "maps_cache.json");
+
+        public static IReadOnlyList<JsonElement> CachedMaps
+        {
+            get
+            {
+                if (!mapCacheLoaded)
+                {
+                    mapCacheLoaded = true;
+                    try
+                    {
+                        if (File.Exists(MapCachePath))
+                        {
+                            using (var doc = JsonDocument.Parse(File.ReadAllText(MapCachePath)))
+                            {
+                                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                                {
+                                    var list = new List<JsonElement>();
+                                    foreach (var item in doc.RootElement.EnumerateArray())
+                                        list.Add(item.Clone());
+                                    if (list.Count > 0) sharedMapCache = list;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                return sharedMapCache;
+            }
+        }
+
+        private static void SaveMapCache(List<JsonElement> maps)
+        {
+            if (maps == null || maps.Count == 0) return;
+            sharedMapCache = maps;
+            mapCacheLoaded = true;
+            try { File.WriteAllText(MapCachePath, "[" + string.Join(",", maps.Select(m => m.GetRawText())) + "]"); }
+            catch { }
+        }
         private bool isInitializing;
         private bool isDisposed;
         private bool isRefreshing;
@@ -77,7 +125,7 @@ namespace LumivaraMultiClient.Controls
 
         private readonly Stopwatch refreshTimer = new Stopwatch();
         private readonly Dictionary<ulong, Stopwatch> navigationTimers = new Dictionary<ulong, Stopwatch>();
-
+        private TaskCompletionSource<List<JsonElement>> pendingScanMapsTcs;
         private Timer refreshProgressTimer;
         private Timer diagnosticTimer;
         private Timer refreshTimeoutTimer;
@@ -88,6 +136,19 @@ namespace LumivaraMultiClient.Controls
         private const int RefreshProgressIntervalMilliseconds = 15000;
         private const int DiagnosticIntervalMilliseconds = 30000;
         private const int RefreshTimeoutMilliseconds = 180000;
+
+        // กันหน้าเกมรู้ว่าเสียโฟกัส (เช่น ตอนหน้าต่างตั้งค่า Auto Farm เปิดอยู่) เพื่อไม่ให้เกมหยุด/ชะลอ
+        private const string KeepFocusScript = @"
+            (function () {
+                if (window.__lumiKeepFocus) return;
+                window.__lumiKeepFocus = true;
+                var stop = function (e) {
+                    if (e.target === window || e.target === document) e.stopImmediatePropagation();
+                };
+                window.addEventListener('blur', stop, true);
+                document.addEventListener('blur', stop, true);
+                try { document.hasFocus = function () { return true; }; } catch (err) {}
+            })();";
 
         private static readonly string[] QoLScripts = { "card-inspect.js", "market-search.js", "travel.js", "auto-farm.js" };
 
@@ -198,6 +259,29 @@ namespace LumivaraMultiClient.Controls
                     await InjectQoLScriptsAsync();
             };
 
+            chkComand = new CheckBox
+            {
+                Text = "Dev",
+                Width = 50,
+                Height = 24,
+                Dock = DockStyle.Right,
+                TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = Color.LightGray,
+                Cursor = Cursors.Hand
+            };
+            chkComand.CheckedChanged += (s, e) =>
+            {
+                if (chkComand.Checked)
+                {
+                    CoreWebView2 core = WebView?.CoreWebView2;
+                    if (core != null)
+                    {
+                        core.OpenDevToolsWindow();
+                        chkComand.Checked = false;
+                    }
+                }
+
+            };
             Button btnMaximize = CreateTopBarButton("⛶", "ขยายหน้าจอ");
             btnMaximize.Click += (s, e) => { ToggleMaximizeRequested?.Invoke(Profile.ProfileId); };
 
@@ -211,6 +295,7 @@ namespace LumivaraMultiClient.Controls
             topBar.Controls.Add(btnMute);
             topBar.Controls.Add(chkAutoRefresh);
             topBar.Controls.Add(chkQoL);
+            topBar.Controls.Add(chkComand);
 
             // --- QoL Toolbar ---
             qolBar = new FlowLayoutPanel
@@ -259,6 +344,16 @@ namespace LumivaraMultiClient.Controls
             qolBar.Controls.Add(btnAutoFarm);
             qolBar.Controls.Add(btnCardLook);
             qolBar.Controls.Add(lblQoLHint);
+
+            lblStats = new Label
+            {
+                Text = "",
+                AutoSize = true,
+                Margin = new Padding(14, 8, 0, 0),
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.Gainsboro
+            };
+            qolBar.Controls.Add(lblStats);
 
             WebView = new WebView2 { Dock = DockStyle.Fill };
             Controls.Add(WebView);
@@ -351,6 +446,7 @@ namespace LumivaraMultiClient.Controls
 
                 CoreWebView2 core = WebView.CoreWebView2;
 
+
                 core.NavigationStarting -= WebView_NavigationStarting; core.NavigationStarting += WebView_NavigationStarting;
                 core.NavigationCompleted -= WebView_NavigationCompleted; core.NavigationCompleted += WebView_NavigationCompleted;
                 core.ProcessFailed -= WebView_ProcessFailed; core.ProcessFailed += WebView_ProcessFailed;
@@ -389,10 +485,58 @@ namespace LumivaraMultiClient.Controls
                                         }
                                     }));
                                 }
+                                else if (typeStr == "AUTO_FARM_STATS")
+                                {
+                                    var st = root.GetProperty("stats");
+                                    int? hpNow = st.TryGetProperty("hpNow", out var h1) && h1.ValueKind == JsonValueKind.Number ? h1.GetInt32() : (int?)null;
+                                    int? hpMax = st.TryGetProperty("hpMax", out var h2) && h2.ValueKind == JsonValueKind.Number ? h2.GetInt32() : (int?)null;
+                                    int? hpPct = st.TryGetProperty("hpPct", out var h3) && h3.ValueKind == JsonValueKind.Number ? h3.GetInt32() : (int?)null;
+                                    bool sitting = st.TryGetProperty("sitting", out var h4) && h4.ValueKind == JsonValueKind.True;
+                                    int? wNow = st.TryGetProperty("weightNow", out var a1) && a1.ValueKind == JsonValueKind.Number ? a1.GetInt32() : (int?)null;
+                                    int? wMax = st.TryGetProperty("weightMax", out var a2) && a2.ValueKind == JsonValueKind.Number ? a2.GetInt32() : (int?)null;
+                                    int? wPct = st.TryGetProperty("weightPct", out var a3) && a3.ValueKind == JsonValueKind.Number ? a3.GetInt32() : (int?)null;
+                                    int? dur = st.TryGetProperty("weaponDurability", out var a4) && a4.ValueKind == JsonValueKind.Number ? a4.GetInt32() : (int?)null;
+
+                                    BeginInvoke(new Action(() =>
+                                    {
+                                        if (isDisposed || lblStats == null) return;
+                                        string hp = hpNow.HasValue && hpMax.HasValue
+                                            ? $"❤ HP {hpNow:N0}/{hpMax:N0} ({hpPct}%)" + (sitting ? " 🪑พัก" : "")
+                                            : "❤ HP --";
+                                        string w = wNow.HasValue && wMax.HasValue
+                                            ? $"⚖ น้ำหนัก {wNow:N0}/{wMax:N0} ({wPct}%)"
+                                            : "⚖ น้ำหนัก --";
+                                        string d = dur.HasValue ? $"🔧 อาวุธ {dur}%" : "🔧 อาวุธ ปกติ";
+                                        lblStats.Text = hp + "   " + w + "   " + d;
+                                        lblStats.ForeColor = (hpPct ?? 100) <= 30 || (wPct ?? 0) >= 90 ? Color.OrangeRed
+                                            : (dur.HasValue && dur.Value <= 20) ? Color.Orange : Color.Gainsboro;
+                                    }));
+                                }
                                 else if (typeStr == "AUTO_FARM_LOG")
                                 {
                                     string msg = root.GetProperty("message").GetString();
                                     WriteRefreshLog("AutoFarm: " + msg);
+                                }
+                                else if (typeStr == "AUTO_FARM_MAPS")
+                                {
+                                    var list = new List<JsonElement>();
+                                    if (root.TryGetProperty("maps", out var mapsEl) && mapsEl.ValueKind == JsonValueKind.Array)
+                                    {
+                                        foreach (var item in mapsEl.EnumerateArray())
+                                            list.Add(item.Clone());
+                                    }
+
+                                    string scanError = root.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String
+                                        ? errEl.GetString() : null;
+
+                                    var tcs = pendingScanMapsTcs;
+                                    if (tcs != null && !tcs.Task.IsCompleted)
+                                    {
+                                        if (!string.IsNullOrEmpty(scanError))
+                                            tcs.TrySetException(new InvalidOperationException(scanError));
+                                        else
+                                            tcs.TrySetResult(list);
+                                    }
                                 }
                             }
                         }
@@ -400,6 +544,8 @@ namespace LumivaraMultiClient.Controls
                     catch { }
                 };
                 NavigationTcs = new TaskCompletionSource<bool>();
+
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(KeepFocusScript);
 
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(@"
                     (function () {
@@ -847,42 +993,81 @@ namespace LumivaraMultiClient.Controls
 
             await InjectQoLScriptsAsync(forceAll: true);
 
-            Form ownerForm = this.FindForm();
-            using (var dialog = new AutoFarmSettingsForm(this))
+            // เปิดแบบ modeless (Show) แทน ShowDialog เพื่อไม่ให้หน้าต่างหลัก/WebView ของเกมถูกปิดการใช้งาน
+            // ระหว่างที่หน้าต่างตั้งค่าเปิดอยู่ (ShowDialog จะ Disable หน้าต่างเจ้าของทั้งหน้าต่าง)
+            if (autoFarmDialog != null && !autoFarmDialog.IsDisposed)
             {
-                if (ownerForm != null)
-                    dialog.Owner = ownerForm;
-
-                if (dialog.ShowDialog(this) == DialogResult.OK)
-                {
-                    await StartAutoFarmAsync(dialog.SelectedMap, dialog.SellAtWeightPct, dialog.RepairAtDurabilityPct);
-                }
+                autoFarmDialog.Activate();
+                return;
             }
+
+            Form ownerForm = this.FindForm();
+            var dialog = new AutoFarmSettingsForm(this);
+            autoFarmDialog = dialog;
+            if (ownerForm != null)
+                dialog.Owner = ownerForm;
+
+            var closed = new TaskCompletionSource<DialogResult>();
+            dialog.FormClosed += (s, e) => closed.TrySetResult(dialog.DialogResult);
+            dialog.Show(ownerForm);
+
+            DialogResult result = await closed.Task;
+            string selectedMap = dialog.SelectedMap;
+            string selectedJson = dialog.SelectedEntryJson;
+            int sellPct = dialog.SellAtWeightPct;
+            int repairPct = dialog.RepairAtDurabilityPct;
+            int lowHpPct = dialog.LowHpPct;
+            int standUpPct = dialog.StandUpHpPct;
+            autoFarmDialog = null;
+            dialog.Dispose();
+
+            if (result == DialogResult.OK && !isDisposed)
+                await StartAutoFarmAsync(selectedMap, selectedJson, sellPct, repairPct, lowHpPct, standUpPct);
         }
 
-        private async Task StartAutoFarmAsync(string mapName, int sellWeight, int repairDur)
+        private async Task StartAutoFarmAsync(string mapName, string entryJson, int sellWeight, int repairDur, int lowHp, int standUpHp)
         {
             if (isDisposed || WebView == null || WebView.CoreWebView2 == null) return;
 
+            if (string.IsNullOrWhiteSpace(entryJson))
+            {
+                MessageBox.Show("ไม่มีข้อมูลแมพที่เลือก กรุณากด 'โหลดแมพ' แล้วเลือกใหม่", "Auto Farm", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
             try
             {
-                string escapedMap = (mapName ?? "ไร่ฟักทอง").Replace("\\", "\\\\").Replace("'", "\\'");
+                await InjectQoLScriptsAsync(forceAll: true);
+                await WebView.ExecuteScriptAsync(KeepFocusScript);
+
+                // entryJson คือ JSON ของแมพจากผลสแกน (name, mapId, regionId, path ...) ใช้เป็น object literal ได้เลย
                 string script = $@"
-                    if (window.AutoFarm) {{
+                    (function () {{
+                        if (!window.AutoFarm) return false;
                         window.AutoFarm.setConfig({{
                             sellAtWeightPct: {sellWeight},
                             repairAtDurabilityPct: {repairDur},
+                            lowHpPct: {lowHp},
+                            standUpHpPct: {standUpHp},
                             requirePotions: false,
                             skipHpManaCheck: true
                         }});
-                        window.AutoFarm.start('{escapedMap}');
-                    }}";
+                        return window.AutoFarm.start({entryJson});
+                    }})()";
 
-                await WebView.ExecuteScriptAsync(script);
+                string started = await WebView.ExecuteScriptAsync(script);
+                if (started != "true")
+                {
+                    WriteRefreshLog("AutoFarm start refused: " + started);
+                    MessageBox.Show("เริ่ม Auto Farm ไม่ได้ (สคริปต์ยังไม่พร้อม หรือกำลังทำงานอยู่แล้ว) ดู log สำหรับรายละเอียด",
+                        "Auto Farm", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
                 isAutoFarmRunning = true;
                 btnAutoFarm.Text = "⏹ หยุด Farm";
                 btnAutoFarm.BackColor = Color.FromArgb(204, 51, 51);
-                WriteRefreshLog($"AutoFarm started: {mapName} (sell@{sellWeight}%, repair@{repairDur}%, no-potion)");
+                WriteRefreshLog($"AutoFarm started: {mapName} (sell@{sellWeight}%, repair@{repairDur}%, lowHp<{lowHp}%, standUp@{standUpHp}%, no-potion)");
             }
             catch (Exception ex)
             {
@@ -892,45 +1077,46 @@ namespace LumivaraMultiClient.Controls
 
         public async Task<List<JsonElement>> ScanMapsAsync()
         {
-            var list = new List<JsonElement>();
             if (isDisposed || WebView == null || WebView.CoreWebView2 == null)
-                return list;
+                throw new InvalidOperationException("WebView ยังไม่พร้อม");
 
+            WriteRefreshLog("ScanMaps: start (inject scripts)");
+            await InjectQoLScriptsAsync(forceAll: true);
+            await WebView.ExecuteScriptAsync(KeepFocusScript);
+            WriteRefreshLog("ScanMaps: scripts ready, sending scanMaps()");
+
+            string hasAutoFarm = await WebView.ExecuteScriptAsync("typeof window.AutoFarm !== 'undefined'");
+            if (hasAutoFarm != "true")
+                throw new InvalidOperationException(
+                    "ไม่พบ window.AutoFarm - ตรวจว่าเข้าหน้าเกมแล้ว และไฟล์ Scripts\\auto-farm.js อยู่ข้างไฟล์ .exe");
+
+            // ผลสแกนส่งกลับทาง postMessage('AUTO_FARM_MAPS') -> รอผ่าน TaskCompletionSource
+            // (ห้ามใส่ await ภายใน ExecuteScriptAsync เพราะ top-level await ใช้ไม่ได้ในสคริปต์ที่ถูกรัน)
+            var tcs = new TaskCompletionSource<List<JsonElement>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pendingScanMapsTcs = tcs;
             try
             {
-                await InjectQoLScriptsAsync(forceAll: true);
+                await WebView.ExecuteScriptAsync("void window.AutoFarm.scanMaps();");
+                WriteRefreshLog("ScanMaps: scanMaps() sent, waiting for result");
 
-                string raw = await WebView.ExecuteScriptAsync(
-                    "window.AutoFarm ? JSON.stringify(await window.AutoFarm.scanMaps()) : '[]'");
+                Task finished = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromMinutes(3)));
+                if (finished != tcs.Task)
+                    throw new TimeoutException("สแกนแมพนานเกิน 3 นาที (ไม่ได้รับผลจากเกม)");
 
-                if (string.IsNullOrWhiteSpace(raw) || raw == "null")
-                    return list;
-
-                using (var outerDoc = JsonDocument.Parse(raw))
-                {
-                    string jsonArrayStr = outerDoc.RootElement.ValueKind == JsonValueKind.String
-                        ? outerDoc.RootElement.GetString()
-                        : outerDoc.RootElement.GetRawText();
-
-                    if (string.IsNullOrWhiteSpace(jsonArrayStr))
-                        return list;
-
-                    using (var innerDoc = JsonDocument.Parse(jsonArrayStr))
-                    {
-                        if (innerDoc.RootElement.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var item in innerDoc.RootElement.EnumerateArray())
-                                list.Add(item.Clone());
-                        }
-                    }
-                }
+                var result = await tcs.Task;
+                SaveMapCache(result);
+                return result;
             }
             catch (Exception ex)
             {
                 WriteRefreshLog("ScanMaps error: " + ex.Message);
+                throw;
             }
-
-            return list;
+            finally
+            {
+                if (ReferenceEquals(pendingScanMapsTcs, tcs))
+                    pendingScanMapsTcs = null;
+            }
         }
     }
 }
