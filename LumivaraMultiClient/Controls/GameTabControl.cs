@@ -57,7 +57,8 @@ namespace LumivaraMultiClient.Controls
         private Button btnMute;
         private Button btnRefresh;
         private Button btnMarket;
-        private Button btnTravel;
+        private Button btnLoot;
+        private LootHistoryForm lootDialog;
         private Button btnCardLook;
         private CheckBox chkAutoRefresh;
         private CheckBox chkQoL;
@@ -70,12 +71,28 @@ namespace LumivaraMultiClient.Controls
         private AutoFarmSettingsForm autoFarmDialog;
         private Label lblStats;
 
-        // รายชื่อแมพที่สแกนล่าสุด เก็บไว้ในหน่วยความจำ + ไฟล์ เพื่อไม่ต้องสแกนใหม่ทุกครั้งที่เปิดหน้าต่างตั้งค่า
-        private static List<JsonElement> sharedMapCache = new List<JsonElement>();
-        private static bool mapCacheLoaded;
-        private static readonly string MapCachePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "maps_cache.json");
+        // =========================================================
+        // ข้อมูลเฉพาะของแต่ละจอ: Data\WebViewData\<profileId>\Helper\
+        //   maps_cache.json        รายชื่อแมพที่สแกน (เลเวล/EXP/สถานะวาร์ปต่างกันตามตัวละคร)
+        //   autofarm_settings.json ค่าตั้งของหน้าต่าง Auto Farm
+        //   Scripts\<ชื่อ>.js       สคริปต์เฉพาะจอ (ถ้ามี จะถูกใช้แทนไฟล์กลางใน Scripts ของจอนี้)
+        // =========================================================
+        public string HelperDataPath
+        {
+            get
+            {
+                string id = Profile != null && !string.IsNullOrWhiteSpace(Profile.ProfileId) ? Profile.ProfileId : "default";
+                return Path.Combine(WebViewManager.GetProfilePath(id), "Helper");
+            }
+        }
 
-        public static IReadOnlyList<JsonElement> CachedMaps
+        // ไฟล์กลางเดิม (ข้างไฟล์ .exe) ใช้เป็นค่าตั้งต้นครั้งแรกของจอที่ยังไม่มีไฟล์ของตัวเอง
+        private static readonly string LegacyMapCachePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "maps_cache.json");
+        private string MapCachePath { get { return Path.Combine(HelperDataPath, "maps_cache.json"); } }
+        private List<JsonElement> mapCache = new List<JsonElement>();
+        private bool mapCacheLoaded;
+
+        public IReadOnlyList<JsonElement> CachedMaps
         {
             get
             {
@@ -84,34 +101,57 @@ namespace LumivaraMultiClient.Controls
                     mapCacheLoaded = true;
                     try
                     {
-                        if (File.Exists(MapCachePath))
+                        string path = File.Exists(MapCachePath) ? MapCachePath : LegacyMapCachePath;
+                        if (File.Exists(path))
                         {
-                            using (var doc = JsonDocument.Parse(File.ReadAllText(MapCachePath)))
+                            using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
                             {
                                 if (doc.RootElement.ValueKind == JsonValueKind.Array)
                                 {
                                     var list = new List<JsonElement>();
                                     foreach (var item in doc.RootElement.EnumerateArray())
                                         list.Add(item.Clone());
-                                    if (list.Count > 0) sharedMapCache = list;
+                                    if (list.Count > 0) mapCache = list;
                                 }
                             }
                         }
                     }
                     catch { }
                 }
-                return sharedMapCache;
+                return mapCache;
             }
         }
 
-        private static void SaveMapCache(List<JsonElement> maps)
+        private void SaveMapCache(List<JsonElement> maps)
         {
             if (maps == null || maps.Count == 0) return;
-            sharedMapCache = maps;
+            mapCache = maps;
             mapCacheLoaded = true;
-            try { File.WriteAllText(MapCachePath, "[" + string.Join(",", maps.Select(m => m.GetRawText())) + "]"); }
+            try
+            {
+                Directory.CreateDirectory(HelperDataPath);
+                File.WriteAllText(MapCachePath, "[" + string.Join(",", maps.Select(m => m.GetRawText())) + "]");
+            }
             catch { }
         }
+
+        // สคริปต์เฉพาะจอ: Helper\Scripts\<ชื่อไฟล์เดียวกับใน Scripts> ถ้ามีจะใช้ตัวนี้แทนไฟล์กลาง
+        private string ResolveScriptPath(string scriptName, out bool customScript)
+        {
+            customScript = false;
+            try
+            {
+                string custom = Path.Combine(HelperDataPath, "Scripts", scriptName);
+                if (File.Exists(custom))
+                {
+                    customScript = true;
+                    return custom;
+                }
+            }
+            catch { }
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Scripts", scriptName);
+        }
+
         private bool isInitializing;
         private bool isDisposed;
         private bool isRefreshing;
@@ -221,7 +261,7 @@ namespace LumivaraMultiClient.Controls
                 ForeColor = Color.White,
                 AutoEllipsis = true
             };
-            btnAutoFarm = CreateQoLButton("🌾 Auto Farm", "เริ่ม/หยุด Auto Farm");
+            btnAutoFarm = CreateQoLButton("Helper", "เริ่ม/หยุด Helper");
             btnAutoFarm.Click += async (s, e) => await ShowAutoFarmDialogAsync();
 
             btnRefresh = CreateTopBarButton("⟳", "รีเฟรช");
@@ -312,9 +352,8 @@ namespace LumivaraMultiClient.Controls
             btnMarket.Click += async (s, e) => await InvokeQoLActionAsync("market");
             btnMarket.Enabled = false;
 
-            btnTravel = CreateQoLButton("🗺️ เดินทาง", "เปิดแผงเดินทาง");
-            btnTravel.Click += async (s, e) => await InvokeQoLActionAsync("toggle");
-            btnTravel.Enabled = false;
+            btnLoot = CreateQoLButton("🎴 การ์ด/รูน", "ดูการ์ดและรูนที่เก็บได้ระหว่างฟาร์ม");
+            btnLoot.Click += async (s, e) => await ShowLootHistoryAsync();
 
             btnCardLook = CreateQoLButton("💡 วิธีใช้ QoL", "Ctrl+Click ไอเทมเพื่อดูราคา");
             btnCardLook.Click += (s, e) =>
@@ -322,7 +361,8 @@ namespace LumivaraMultiClient.Controls
                 MessageBox.Show(
                     "QoL Commands ที่ใช้ได้:\n\n" +
                     "🛒 ตลาดกลาง — เปิดหน้าค้นหาสินค้าในตลาด\n" +
-                    "🗺️ เดินทาง — เปิดแผงเดินทางไปแมป\n\n" +
+                    "🌾 Helper — ตั้งค่าและเริ่มฟาร์มอัตโนมัติ\n" +
+                    "🎴 การ์ด/รูน — ดูของที่เก็บได้ระหว่างฟาร์ม\n\n" +
                     "💡 Ctrl + Click ไอเทมในกระเป๋า → ดูรายละเอียด + ราคาตลาด\n" +
                     "💡 กด Esc → ปิดแผงที่เปิดอยู่",
                     "QoL Commands",
@@ -340,8 +380,8 @@ namespace LumivaraMultiClient.Controls
             };
 
             qolBar.Controls.Add(btnMarket);
-            qolBar.Controls.Add(btnTravel);
             qolBar.Controls.Add(btnAutoFarm);
+            qolBar.Controls.Add(btnLoot);
             qolBar.Controls.Add(btnCardLook);
             qolBar.Controls.Add(lblQoLHint);
 
@@ -480,7 +520,7 @@ namespace LumivaraMultiClient.Controls
                                         if (!running && isAutoFarmRunning)
                                         {
                                             isAutoFarmRunning = false;
-                                            btnAutoFarm.Text = "🌾 Auto Farm";
+                                            btnAutoFarm.Text = "🌾 Helper";
                                             btnAutoFarm.BackColor = Color.FromArgb(55, 55, 58);
                                         }
                                     }));
@@ -488,14 +528,16 @@ namespace LumivaraMultiClient.Controls
                                 else if (typeStr == "AUTO_FARM_STATS")
                                 {
                                     var st = root.GetProperty("stats");
-                                    int? hpNow = st.TryGetProperty("hpNow", out var h1) && h1.ValueKind == JsonValueKind.Number ? h1.GetInt32() : (int?)null;
-                                    int? hpMax = st.TryGetProperty("hpMax", out var h2) && h2.ValueKind == JsonValueKind.Number ? h2.GetInt32() : (int?)null;
-                                    int? hpPct = st.TryGetProperty("hpPct", out var h3) && h3.ValueKind == JsonValueKind.Number ? h3.GetInt32() : (int?)null;
+                                    int? hpNow = ReadIntOrNull(st, "hpNow");
+                                    int? hpMax = ReadIntOrNull(st, "hpMax");
+                                    int? hpPct = ReadIntOrNull(st, "hpPct");
                                     bool sitting = st.TryGetProperty("sitting", out var h4) && h4.ValueKind == JsonValueKind.True;
-                                    int? wNow = st.TryGetProperty("weightNow", out var a1) && a1.ValueKind == JsonValueKind.Number ? a1.GetInt32() : (int?)null;
-                                    int? wMax = st.TryGetProperty("weightMax", out var a2) && a2.ValueKind == JsonValueKind.Number ? a2.GetInt32() : (int?)null;
-                                    int? wPct = st.TryGetProperty("weightPct", out var a3) && a3.ValueKind == JsonValueKind.Number ? a3.GetInt32() : (int?)null;
-                                    int? dur = st.TryGetProperty("weaponDurability", out var a4) && a4.ValueKind == JsonValueKind.Number ? a4.GetInt32() : (int?)null;
+                                    int? wNow = ReadIntOrNull(st, "weightNow");
+                                    int? wMax = ReadIntOrNull(st, "weightMax");
+                                    int? wPct = ReadIntOrNull(st, "weightPct");
+                                    int? dur = ReadIntOrNull(st, "weaponDurability");
+                                    int? durMin = ReadIntOrNull(st, "durMin");
+                                    string durLabel = st.TryGetProperty("durLabel", out var dl) && dl.ValueKind == JsonValueKind.String ? dl.GetString() : "";
 
                                     BeginInvoke(new Action(() =>
                                     {
@@ -506,10 +548,14 @@ namespace LumivaraMultiClient.Controls
                                         string w = wNow.HasValue && wMax.HasValue
                                             ? $"⚖ น้ำหนัก {wNow:N0}/{wMax:N0} ({wPct}%)"
                                             : "⚖ น้ำหนัก --";
-                                        string d = dur.HasValue ? $"🔧 อาวุธ {dur}%" : "🔧 อาวุธ ปกติ";
+                                        // ความทนทานทุกชิ้น เช่น "อาวุธ 17% · เสื้อ 98% · กางเกง 98%" (ถ้าเกมยังไม่ส่งข้อมูล แสดงเฉพาะอาวุธที่เกมเตือน)
+                                        string d = !string.IsNullOrEmpty(durLabel)
+                                            ? "🔧 ทน " + durLabel
+                                            : (dur.HasValue ? $"🔧 อาวุธ ทน {dur}%" : "🔧 ทน --");
+                                        int? durLowest = durMin ?? dur;
                                         lblStats.Text = hp + "   " + w + "   " + d;
                                         lblStats.ForeColor = (hpPct ?? 100) <= 30 || (wPct ?? 0) >= 90 ? Color.OrangeRed
-                                            : (dur.HasValue && dur.Value <= 20) ? Color.Orange : Color.Gainsboro;
+                                            : (durLowest.HasValue && durLowest.Value <= 20) ? Color.Orange : Color.Gainsboro;
                                     }));
                                 }
                                 else if (typeStr == "AUTO_FARM_LOG")
@@ -607,7 +653,7 @@ namespace LumivaraMultiClient.Controls
 
                 foreach (string scriptName in QoLScripts)
                 {
-                    string scriptPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Scripts", scriptName);
+                    string scriptPath = ResolveScriptPath(scriptName, out bool customScript);
                     if (!File.Exists(scriptPath))
                     {
                         WriteRefreshLog($"QoL inject: '{scriptName}' not found");
@@ -630,13 +676,12 @@ namespace LumivaraMultiClient.Controls
 
                     await WebView.ExecuteScriptAsync(script);
                     await WebView.ExecuteScriptAsync($"{flagName} = true;");
-                    WriteRefreshLog($"QoL inject: '{scriptName}' injected");
+                    WriteRefreshLog($"QoL inject: '{scriptName}' injected" + (customScript ? " (สคริปต์เฉพาะจอ)" : ""));
                 }
 
                 if (!isDisposed)
                 {
                     btnMarket.Enabled = true;
-                    btnTravel.Enabled = true;
                     lblQoLHint.Text = "✅ QoL พร้อมใช้งาน · Ctrl+Click ไอเทมเพื่อดูราคา";
                     lblQoLHint.ForeColor = Color.LightGreen;
                 }
@@ -688,7 +733,6 @@ namespace LumivaraMultiClient.Controls
             {
                 navigationTimers[e.NavigationId] = Stopwatch.StartNew();
                 btnMarket.Enabled = false;
-                btnTravel.Enabled = false;
             }
         }
 
@@ -978,6 +1022,65 @@ namespace LumivaraMultiClient.Controls
         // =========================================================
         // Auto Farm Integration
         // =========================================================
+        // อ่านตัวเลขจาก JSON เป็น int แบบไม่โยน error (GetInt32 โยน FormatException ถ้าเป็นทศนิยมหรือใหญ่เกิน)
+        private static int? ReadIntOrNull(JsonElement obj, string name)
+        {
+            if (obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var v) &&
+                v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out double d) &&
+                !double.IsNaN(d) && !double.IsInfinity(d))
+            {
+                return (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, Math.Round(d)));
+            }
+            return null;
+        }
+
+        // อ่านประวัติการ์ด/รูนจากสคริปต์ในเกม · คืน null ถ้าสคริปต์ยังไม่พร้อม
+        public async Task<List<JsonElement>> GetLootAsync()
+        {
+            if (isDisposed || WebView == null || WebView.CoreWebView2 == null) return null;
+
+            string has = await WebView.ExecuteScriptAsync("typeof window.AutoFarm !== 'undefined' && typeof window.AutoFarm.getLoot === 'function'");
+            if (has != "true") return null;
+
+            string json = await WebView.ExecuteScriptAsync("window.AutoFarm.getLoot()");
+            if (string.IsNullOrEmpty(json) || json == "null") return null;
+
+            using (var doc = JsonDocument.Parse(json))
+            {
+                if (doc.RootElement.ValueKind != JsonValueKind.Array) return null;
+                var list = new List<JsonElement>();
+                foreach (var item in doc.RootElement.EnumerateArray())
+                    list.Add(item.Clone());
+                return list;
+            }
+        }
+
+        public async Task<bool> ClearLootAsync()
+        {
+            if (isDisposed || WebView == null || WebView.CoreWebView2 == null) return false;
+            string result = await WebView.ExecuteScriptAsync("window.AutoFarm && window.AutoFarm.clearLoot ? window.AutoFarm.clearLoot() : false");
+            return result == "true";
+        }
+
+        private async Task ShowLootHistoryAsync()
+        {
+            if (lootDialog != null && !lootDialog.IsDisposed)
+            {
+                lootDialog.Activate();
+                return;
+            }
+
+            try { await InjectQoLScriptsAsync(forceAll: true); }
+            catch { }
+
+            Form ownerForm = this.FindForm();
+            lootDialog = new LootHistoryForm(GetLootAsync, ClearLootAsync);
+            lootDialog.FormClosed += (s, e) => lootDialog = null;
+            if (ownerForm != null)
+                lootDialog.Owner = ownerForm;
+            lootDialog.Show(ownerForm);
+        }
+
         private async Task ShowAutoFarmDialogAsync()
         {
             if (isDisposed || WebView == null || WebView.CoreWebView2 == null) return;
@@ -986,7 +1089,7 @@ namespace LumivaraMultiClient.Controls
             {
                 await WebView.ExecuteScriptAsync("window.AutoFarm && window.AutoFarm.stop()");
                 isAutoFarmRunning = false;
-                btnAutoFarm.Text = "🌾 Auto Farm";
+                btnAutoFarm.Text = "🌾 Helper";
                 btnAutoFarm.BackColor = Color.FromArgb(55, 55, 58);
                 return;
             }
@@ -1031,7 +1134,7 @@ namespace LumivaraMultiClient.Controls
 
             if (string.IsNullOrWhiteSpace(entryJson))
             {
-                MessageBox.Show("ไม่มีข้อมูลแมพที่เลือก กรุณากด 'โหลดแมพ' แล้วเลือกใหม่", "Auto Farm", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("ไม่มีข้อมูลแมพที่เลือก กรุณากด 'โหลดแมพ' แล้วเลือกใหม่", "Helper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -1059,8 +1162,8 @@ namespace LumivaraMultiClient.Controls
                 if (started != "true")
                 {
                     WriteRefreshLog("AutoFarm start refused: " + started);
-                    MessageBox.Show("เริ่ม Auto Farm ไม่ได้ (สคริปต์ยังไม่พร้อม หรือกำลังทำงานอยู่แล้ว) ดู log สำหรับรายละเอียด",
-                        "Auto Farm", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show("เริ่ม Helper ไม่ได้ (สคริปต์ยังไม่พร้อม หรือกำลังทำงานอยู่แล้ว) ดู log สำหรับรายละเอียด",
+                        "Helper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
 
@@ -1075,7 +1178,48 @@ namespace LumivaraMultiClient.Controls
             }
         }
 
-        public async Task<List<JsonElement>> ScanMapsAsync()
+        // อัปเดตสถานะวาร์ป/ทางลัดของรายชื่อแมพที่เก็บไว้ จากสถานะเกมโดยตรง (เร็วมาก ไม่เปิดแผนที่)
+        // คืน null ถ้าเกมยังไม่พร้อม (เช่นยังไม่เข้าเกม) ให้ผู้เรียกใช้รายการเดิมต่อ
+        public async Task<List<JsonElement>> RefreshMapsLiveAsync(IReadOnlyList<JsonElement> maps)
+        {
+            if (isDisposed || WebView == null || WebView.CoreWebView2 == null || maps == null || maps.Count == 0)
+                return null;
+
+            string hasAutoFarm = await WebView.ExecuteScriptAsync("typeof window.AutoFarm !== 'undefined' && typeof window.AutoFarm.refreshMaps === 'function'");
+            if (hasAutoFarm != "true")
+                return null;
+
+            string json = "[" + string.Join(",", maps.Select(m => m.GetRawText())) + "]";
+            string result = await WebView.ExecuteScriptAsync("window.AutoFarm.refreshMaps(" + json + ")");
+            if (string.IsNullOrEmpty(result) || result == "null")
+                return null;
+
+            using (var doc = JsonDocument.Parse(result))
+            {
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object ||
+                    !root.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True ||
+                    !root.TryGetProperty("maps", out var arr) || arr.ValueKind != JsonValueKind.Array)
+                    return null;
+
+                var list = new List<JsonElement>();
+                foreach (var item in arr.EnumerateArray())
+                    list.Add(item.Clone());
+
+                if (list.Count == 0) return null;
+
+                // เขียนไฟล์แคชเฉพาะเมื่อข้อมูลเปลี่ยนจริง (ฟังก์ชันนี้ถูกเรียกซ้ำทุก 5 วินาทีขณะเปิดหน้าต่างตั้งค่า)
+                string before = string.Join("|", maps.Select(m => m.GetRawText()));
+                string after = string.Join("|", list.Select(m => m.GetRawText()));
+                if (before != after)
+                    SaveMapCache(list);
+                return list;
+            }
+        }
+
+        // full = false: สแกนเร็ว (เฉพาะแมพที่เลเวลใกล้ตัวละคร และยังไม่เคยอ่านที่เลเวลนี้) · full = true: สแกนทุกแมพ
+        // ส่งผลสแกนเดิมของจอนี้ให้สคริปต์ใช้ข้ามแมพที่ไม่ต้องอ่านซ้ำ ถ้ายังไม่มีผลเดิมสคริปต์จะสแกนทุกแมพเอง
+        public async Task<List<JsonElement>> ScanMapsAsync(bool full = false)
         {
             if (isDisposed || WebView == null || WebView.CoreWebView2 == null)
                 throw new InvalidOperationException("WebView ยังไม่พร้อม");
@@ -1096,7 +1240,9 @@ namespace LumivaraMultiClient.Controls
             pendingScanMapsTcs = tcs;
             try
             {
-                await WebView.ExecuteScriptAsync("void window.AutoFarm.scanMaps();");
+                string cachedJson = "[" + string.Join(",", CachedMaps.Select(m => m.GetRawText())) + "]";
+                await WebView.ExecuteScriptAsync(
+                    "void window.AutoFarm.scanMaps({ full: " + (full ? "true" : "false") + ", cached: " + cachedJson + " });");
                 WriteRefreshLog("ScanMaps: scanMaps() sent, waiting for result");
 
                 Task finished = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromMinutes(3)));

@@ -2,6 +2,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -13,11 +15,80 @@ namespace LumivaraMultiClient.Forms
     public class AutoFarmSettingsForm : Form
     {
         // ---------- ค่าที่ตั้งไว้ครั้งก่อน (จำไว้ตลอดที่เปิดโปรแกรม) ----------
-        private static int lastSellPct = 70;
-        private static int lastRepairPct = 20;
-        private static int lastLowHpPct = 30;
-        private static int lastStandUpHpPct = 90;
-        private static string lastMapName = "";
+        // ค่าที่ตั้งไว้ (แยกตามจอ) · เก็บที่ Data\WebViewData\<profileId>\Helper\autofarm_settings.json
+        private int lastSellPct = 70;
+        private int lastRepairPct = 20;
+        private int lastLowHpPct = 30;
+        private int lastStandUpHpPct = 90;
+        private string lastMapName = "";
+
+        // ไฟล์กลางเดิม (ข้างไฟล์ .exe) ใช้อ่านเป็นค่าตั้งต้นครั้งแรกของจอที่ยังไม่มีไฟล์ของตัวเอง
+        private static readonly string LegacySettingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "autofarm_settings.json");
+
+        private string SettingsPath
+        {
+            get
+            {
+                return targetClient != null && !targetClient.IsDisposed
+                    ? Path.Combine(targetClient.HelperDataPath, "autofarm_settings.json")
+                    : LegacySettingsPath;
+            }
+        }
+
+        private static int ReadInt(JsonElement root, string name, int fallback, int min, int max)
+        {
+            return root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out int n)
+                ? Math.Min(max, Math.Max(min, n))
+                : fallback;
+        }
+
+        private void LoadSettings()
+        {
+            try
+            {
+                string path = File.Exists(SettingsPath) ? SettingsPath : LegacySettingsPath;
+                if (!File.Exists(path)) return;
+                using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
+                {
+                    var root = doc.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object) return;
+
+                    // ช่วงค่าเท่ากับช่องกรอกในหน้าต่าง (กันไฟล์ถูกแก้มือแล้วค่าหลุดช่วง)
+                    lastSellPct = ReadInt(root, "sellAtWeightPct", lastSellPct, 30, 95);
+                    lastRepairPct = ReadInt(root, "repairAtDurabilityPct", lastRepairPct, 5, 50);
+                    lastLowHpPct = ReadInt(root, "lowHpPct", lastLowHpPct, 0, 90);
+                    lastStandUpHpPct = ReadInt(root, "standUpHpPct", lastStandUpHpPct, 40, 100);
+                    if (root.TryGetProperty("lastMapName", out var map) && map.ValueKind == JsonValueKind.String)
+                        lastMapName = map.GetString() ?? "";
+                }
+            }
+            catch
+            {
+                // ไฟล์เสีย/อ่านไม่ได้: ใช้ค่าเริ่มต้นต่อ
+            }
+        }
+
+        private void SaveSettings()
+        {
+            try
+            {
+                var data = new Dictionary<string, object>
+                {
+                    { "sellAtWeightPct", lastSellPct },
+                    { "repairAtDurabilityPct", lastRepairPct },
+                    { "lowHpPct", lastLowHpPct },
+                    { "standUpHpPct", lastStandUpHpPct },
+                    { "lastMapName", lastMapName ?? "" }
+                };
+                string path = SettingsPath;
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, JsonSerializer.Serialize(data));
+            }
+            catch
+            {
+                // โฟลเดอร์เขียนไม่ได้: ยังใช้ค่าในหน่วยความจำได้ตามปกติ
+            }
+        }
 
         public string SelectedMap { get; private set; } = "";
         public string SelectedEntryJson { get; private set; } = "";
@@ -57,6 +128,11 @@ namespace LumivaraMultiClient.Forms
 
         private readonly List<MapEntry> allMaps = new List<MapEntry>();
         private bool isFiltering;
+        private bool isScanning;
+        private readonly ToolTip scanTip = new ToolTip();
+        private bool isRefreshing;
+        private string lastLiveSignature = "";
+        private System.Windows.Forms.Timer liveTimer;
         private readonly Font headerFont = new Font("Segoe UI Semibold", 9.5f);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -82,6 +158,9 @@ namespace LumivaraMultiClient.Forms
             public bool? CanWarp { get; set; }      // null = ไม่ทราบ (รายชื่อเก่าที่สแกนไว้ก่อนมีคอลัมน์นี้)
             public bool? WarpReady { get; set; }    // false = ปลดล็อกแล้วแต่ปุ่มกดไม่ได้ตอนนี้ (เช่นเหรียญไม่พอ)
             public string WarpPrice { get; set; }
+            public string HubName { get; set; }     // แมพใกล้เคียงที่วาร์ปได้ (ใช้เมื่อแมพนี้วาร์ปตรงไม่ได้)
+            public int? HubHops { get; set; }       // จำนวนแมพที่ต้องเดินต่อจากแมพทางลัด
+            public int? HubFare { get; set; }
             public string Raw { get; set; }   // JSON ต้นฉบับจากการสแกน (ส่งต่อให้สคริปต์ใช้เดินทาง)
 
             public string LevelDisplay
@@ -98,7 +177,8 @@ namespace LumivaraMultiClient.Forms
                 get
                 {
                     if (CanWarp == null) return "-";
-                    if (CanWarp == false) return "ยังวาร์ปไม่ได้";
+                    if (CanWarp == false)
+                        return string.IsNullOrEmpty(HubName) ? "ยังวาร์ปไม่ได้" : $"ผ่าน {HubName} (+{HubHops})";
                     string price = (WarpPrice ?? "").Trim();
                     if (price.Equals("Free", StringComparison.OrdinalIgnoreCase)) price = "ฟรี";
                     string text = string.IsNullOrEmpty(price) ? "วาร์ปได้" : "วาร์ปได้ · " + price;
@@ -127,10 +207,13 @@ namespace LumivaraMultiClient.Forms
         public AutoFarmSettingsForm(GameTabControl clientControl = null)
         {
             targetClient = clientControl;
+            LoadSettings();
 
-            Text = "🌾 Auto Farm";
-            ClientSize = new Size(840, 720);
-            MinimumSize = new Size(760, 660);
+            // ใส่ชื่อจอไว้ที่ชื่อหน้าต่าง เพื่อให้รู้ว่าค่าที่เห็นเป็นของจอไหน
+            Text = "🌾 Auto Farm" + (clientControl != null && clientControl.Profile != null && !string.IsNullOrEmpty(clientControl.Profile.Title)
+                ? "  —  " + clientControl.Profile.Title : "");
+            ClientSize = new Size(840, 745);
+            MinimumSize = new Size(760, 690);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = false;
@@ -150,7 +233,7 @@ namespace LumivaraMultiClient.Forms
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));    // หัวเรื่อง
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));    // ค้นหา/เรียง/ตัวกรอง
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));    // รายการแมพ
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));    // รายละเอียดแมพที่เลือก
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 92));    // รายละเอียดแมพที่เลือก
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 164));   // เงื่อนไข
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));    // ปุ่ม
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -165,8 +248,16 @@ namespace LumivaraMultiClient.Forms
 
             CancelButton = btnClose;
 
+            // อัปเดตสถานะวาร์ป/ทางลัดจากเกมอัตโนมัติ (ตอนเปิดหน้าต่าง และทุก 5 วินาทีระหว่างที่เปิดอยู่)
+            // ไม่เปิดแผนที่ ไม่คลิกอะไรในเกม เลยไปแมพใหม่แล้วสถานะในตารางเปลี่ยนเองโดยไม่ต้องสแกนใหม่
+            Shown += async (s, e) => await RefreshWarpFromGameAsync(true);
+            liveTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+            liveTimer.Tick += async (s, e) => await RefreshWarpFromGameAsync(false);
+            liveTimer.Start();
+            FormClosed += (s, e) => { liveTimer.Stop(); liveTimer.Dispose(); };
+
             // แสดงรายชื่อแมพจากการสแกนครั้งก่อนทันที ไม่ต้องกดโหลดใหม่ทุกครั้ง
-            var cached = GameTabControl.CachedMaps;
+            var cached = targetClient != null ? targetClient.CachedMaps : null;
             if (cached != null && cached.Count > 0)
             {
                 ApplyMaps(cached);
@@ -290,7 +381,8 @@ namespace LumivaraMultiClient.Forms
             btnScan = MakeButton("🔄  โหลดแมพ", SelectionColor);
             btnScan.Dock = DockStyle.Fill;
             btnScan.Margin = new Padding(0, 4, 0, 4);
-            btnScan.Click += async (s, e) => await ScanMapsAsync();
+            btnScan.Click += async (s, e) => await ScanMapsAsync((Control.ModifierKeys & Keys.Shift) == Keys.Shift);
+            scanTip.SetToolTip(btnScan, "คลิก = สแกนเร็ว (เฉพาะแมพที่เลเวลใกล้ตัวและยังไม่เคยอ่านที่เลเวลนี้)\nShift + คลิก = สแกนทุกแมพ (ช้า)");
 
             bar.Controls.Add(txtSearch, 0, 0);
             bar.Controls.Add(cmbSort, 1, 0);
@@ -320,7 +412,7 @@ namespace LumivaraMultiClient.Forms
             lvMaps.Columns.Add("เลเวลมอน", 90);
             lvMaps.Columns.Add("EXP", 70);
             lvMaps.Columns.Add("ความเหมาะสม", 140);
-            lvMaps.Columns.Add("วาร์ป", 190);
+            lvMaps.Columns.Add("วาร์ป", 250);
             lvMaps.Columns.Add("ภูมิภาค", 150);
             lvMaps.SmallImageList = new ImageList { ImageSize = new Size(1, 30) };   // เพิ่มความสูงแถว
 
@@ -377,6 +469,20 @@ namespace LumivaraMultiClient.Forms
             numRepairDur = MakeNumber(5, 50, Math.Min(50, Math.Max(5, lastRepairPct)));
             numLowHp = MakeNumber(0, 90, Math.Min(90, Math.Max(0, lastLowHpPct)));
             numStandUpHp = MakeNumber(40, 100, Math.Min(100, Math.Max(40, lastStandUpHpPct)));
+
+            // บันทึกลงไฟล์ทันทีที่แก้ค่า (ไม่ต้องกดเริ่มก่อน)
+            EventHandler persist = (s, e) =>
+            {
+                lastSellPct = (int)numSellWeight.Value;
+                lastRepairPct = (int)numRepairDur.Value;
+                lastLowHpPct = (int)numLowHp.Value;
+                lastStandUpHpPct = (int)numStandUpHp.Value;
+                SaveSettings();
+            };
+            numSellWeight.ValueChanged += persist;
+            numRepairDur.ValueChanged += persist;
+            numLowHp.ValueChanged += persist;
+            numStandUpHp.ValueChanged += persist;
 
             inner.Controls.Add(MakeLabel("💰  กลับค่ายไปขายของกับ Uncle Coco เมื่อน้ำหนักกระเป๋าถึง", Color.White), 0, 0);
             inner.Controls.Add(numSellWeight, 1, 0);
@@ -539,8 +645,11 @@ namespace LumivaraMultiClient.Forms
 
         private void RememberSelection()
         {
-            if (lvMaps.SelectedItems.Count > 0 && lvMaps.SelectedItems[0].Tag is MapEntry m)
+            if (lvMaps.SelectedItems.Count > 0 && lvMaps.SelectedItems[0].Tag is MapEntry m && lastMapName != m.Name)
+            {
                 lastMapName = m.Name;
+                SaveSettings();
+            }
         }
 
         private void UpdateDetail()
@@ -555,9 +664,15 @@ namespace LumivaraMultiClient.Forms
 
             string wiki = m.InWiki ? "  ·  ตรงกับ Wiki" : "";
             lblDetail.ForeColor = Color.White;
+            string shortcut = "";
+            if (m.CanWarp == false && !string.IsNullOrEmpty(m.HubName))
+            {
+                string fareText = m.HubFare.HasValue ? " (" + m.HubFare.Value.ToString("N0") + " เหรียญ)" : "";
+                shortcut = "\r\nทางลัด: วาร์ปไป " + m.HubName + fareText + " แล้วเดินต่ออีก " + m.HubHops + " แมพ";
+            }
             lblDetail.Text =
                 $"📍  {m.Name}   ({m.Region})\r\n" +
-                $"เลเวลมอน {m.LevelDisplay}   ·   EXP ที่นี่ {m.ExpDisplay}   ·   {m.FitDisplay}   ·   วาร์ป: {m.WarpDisplay}{wiki}";
+                $"เลเวลมอน {m.LevelDisplay}   ·   EXP ที่นี่ {m.ExpDisplay}   ·   {m.FitDisplay}   ·   วาร์ป: {m.WarpDisplay}{wiki}" + shortcut;
         }
 
         private void FilterMaps()
@@ -621,7 +736,7 @@ namespace LumivaraMultiClient.Forms
                     fit.ForeColor = !m.CanFarm || m.Fit == "hard" ? BadText : m.Fit == "fit" ? GoodText : m.Fit == "easy" ? MutedText : MutedText;
 
                     var warp = item.SubItems.Add(m.WarpDisplay);
-                    warp.ForeColor = m.CanWarp == true ? (m.WarpReady == false ? Color.FromArgb(250, 204, 21) : GoodText) : m.CanWarp == false ? WarnText : MutedText;
+                    warp.ForeColor = m.CanWarp == true ? (m.WarpReady == false ? Color.FromArgb(250, 204, 21) : GoodText) : m.CanWarp == false ? (string.IsNullOrEmpty(m.HubName) ? WarnText : Color.FromArgb(125, 190, 255)) : MutedText;
 
                     var region = item.SubItems.Add(m.Region ?? "");
                     region.ForeColor = MutedText;
@@ -668,6 +783,9 @@ namespace LumivaraMultiClient.Forms
                     ? cwEl.ValueKind == JsonValueKind.True : (bool?)null;
                 bool? warpReady = m.TryGetProperty("warpReady", out var wrEl) && (wrEl.ValueKind == JsonValueKind.True || wrEl.ValueKind == JsonValueKind.False)
                     ? wrEl.ValueKind == JsonValueKind.True : (bool?)null;
+                string hubName = m.TryGetProperty("hubName", out var hnEl) && hnEl.ValueKind == JsonValueKind.String ? hnEl.GetString() : null;
+                int? hubHops = m.TryGetProperty("hubHops", out var hhEl) && hhEl.ValueKind == JsonValueKind.Number ? hhEl.GetInt32() : (int?)null;
+                int? hubFare = m.TryGetProperty("hubFare", out var hfEl) && hfEl.ValueKind == JsonValueKind.Number ? (int)Math.Round(hfEl.GetDouble()) : (int?)null;
                 string warpPrice = m.TryGetProperty("warpPrice", out var wpEl) && wpEl.ValueKind == JsonValueKind.String ? wpEl.GetString() : null;
 
                 if (string.IsNullOrWhiteSpace(name)) continue;
@@ -685,6 +803,9 @@ namespace LumivaraMultiClient.Forms
                     CanWarp = canWarp,
                     WarpReady = warpReady,
                     WarpPrice = warpPrice,
+                    HubName = hubName,
+                    HubHops = hubHops,
+                    HubFare = hubFare,
                     Raw = m.GetRawText()
                 });
             }
@@ -692,18 +813,58 @@ namespace LumivaraMultiClient.Forms
             FilterMaps();
         }
 
-        private async Task ScanMapsAsync()
+        private async Task RefreshWarpFromGameAsync(bool announce)
         {
+            if (isScanning || isRefreshing || IsDisposed || targetClient == null || targetClient.IsDisposed) return;
+            var cached = targetClient != null ? targetClient.CachedMaps : null;
+            if (cached == null || cached.Count == 0) return;
+
+            isRefreshing = true;
+            try
+            {
+                var updated = await targetClient.RefreshMapsLiveAsync(cached);
+                if (IsDisposed || isScanning || updated == null) return;
+
+                // อัปเดตตารางเฉพาะเมื่อข้อมูลเปลี่ยนจริง (กันตารางกระโดดระหว่างที่ผู้ใช้เลื่อนดู)
+                string signature = string.Join("|", updated.Select(m => m.GetRawText()));
+                if (signature == lastLiveSignature) return;
+                lastLiveSignature = signature;
+
+                ApplyMaps(updated);
+                if (announce)
+                {
+                    int warpable = allMaps.Count(x => x.CanWarp == true);
+                    SetStatus($"อัปเดตสถานะวาร์ปจากเกมแล้ว · วาร์ปได้ {warpable}/{allMaps.Count} แมพ", Color.FromArgb(125, 190, 255));
+                }
+            }
+            catch
+            {
+                // เงียบไว้: ใช้รายการเดิมต่อ
+            }
+            finally
+            {
+                isRefreshing = false;
+            }
+        }
+
+        private async Task ScanMapsAsync(bool full)
+        {
+            // ยังไม่มีผลสแกนเดิม -> สคริปต์จะสแกนทุกแมพให้เองครั้งแรก
+            bool willScanAll = full || targetClient == null || targetClient.CachedMaps.Count == 0;
+
+            isScanning = true;
             btnScan.Enabled = false;
             btnScan.Text = "🔄  กำลังสแกน…";
-            SetStatus("กำลังเปิดแผนที่โลก สแกนแมพ และเทียบกับ Wiki… (ใช้เวลาสักครู่)", Color.FromArgb(250, 204, 21));
+            SetStatus(willScanAll
+                ? "กำลังสแกนทุกแมพ… (ช้า · ครั้งต่อไปจะสแกนเร็วขึ้น)"
+                : "กำลังสแกนเร็ว (เฉพาะแมพที่เลเวลใกล้ตัว)…", Color.FromArgb(250, 204, 21));
 
             try
             {
                 List<JsonElement> maps = null;
 
                 if (targetClient != null && !targetClient.IsDisposed)
-                    maps = await targetClient.ScanMapsAsync();
+                    maps = await targetClient.ScanMapsAsync(full);
                 else if (this.Owner is MainForm parent)
                     maps = await parent.ScanMapsFromActiveClient();
 
@@ -713,7 +874,8 @@ namespace LumivaraMultiClient.Forms
                 int farmable = allMaps.Count(x => x.CanFarm);
                 int wiki = allMaps.Count(x => x.InWiki);
                 int warpable = allMaps.Count(x => x.CanWarp == true);
-                SetStatus($"✔ พบ {allMaps.Count} แมพ · ฟาร์มได้ {farmable} · วาร์ปได้ {warpable} · ตรง Wiki {wiki}", GoodText);
+                SetStatus($"✔ พบ {allMaps.Count} แมพ · ฟาร์มได้ {farmable} · วาร์ปได้ {warpable} · ตรง Wiki {wiki}" +
+                    (willScanAll ? "" : " · สแกนเร็ว (Shift+คลิกเพื่อสแกนทุกแมพ)"), GoodText);
             }
             catch (Exception ex)
             {
@@ -721,6 +883,8 @@ namespace LumivaraMultiClient.Forms
             }
             finally
             {
+                isScanning = false;
+                lastLiveSignature = "";
                 if (!IsDisposed)
                 {
                     btnScan.Enabled = true;
@@ -756,9 +920,546 @@ namespace LumivaraMultiClient.Forms
             lastRepairPct = RepairAtDurabilityPct;
             lastLowHpPct = LowHpPct;
             lastStandUpHpPct = StandUpHpPct;
+            SaveSettings();
 
             DialogResult = DialogResult.OK;
             Close();
+        }
+    }
+
+    // =========================================================================
+    // หน้าต่างดูการ์ด/รูนที่เก็บได้ระหว่างฟาร์ม (ข้อมูลมาจาก window.AutoFarm.getLoot())
+    // =========================================================================
+    public class LootHistoryForm : Form
+    {
+        private static readonly Color BgColor = Color.FromArgb(24, 26, 32);
+        private static readonly Color PanelColor = Color.FromArgb(34, 37, 46);
+        private static readonly Color InputColor = Color.FromArgb(48, 52, 64);
+        private static readonly Color RowA = Color.FromArgb(30, 33, 41);
+        private static readonly Color RowB = Color.FromArgb(35, 38, 48);
+        private static readonly Color SelectionColor = Color.FromArgb(37, 99, 235);
+        private static readonly Color MutedText = Color.FromArgb(150, 157, 172);
+        private static readonly Color CardText = Color.FromArgb(125, 190, 255);
+        private static readonly Color RuneText = Color.FromArgb(192, 132, 252);
+        private static readonly Color GoodText = Color.FromArgb(74, 222, 128);
+        private static readonly Color BadText = Color.FromArgb(248, 113, 113);
+        private static readonly Color WarnText = Color.FromArgb(251, 146, 60);
+
+        private class LootEntry
+        {
+            public string Id;
+            public string Name;
+            public string Kind;      // "card" | "rune"
+            public string Map;
+            public int Quantity;
+            public long At;          // Unix ms
+        }
+
+        private class DarkListView : ListView
+        {
+            public DarkListView() { DoubleBuffered = true; }
+        }
+
+        private readonly Func<Task<List<JsonElement>>> loadLoot;
+        private readonly Func<Task<bool>> clearLoot;
+        private readonly List<LootEntry> entries = new List<LootEntry>();
+        private readonly Font headerFont = new Font("Segoe UI Semibold", 9.5f);
+
+        private DarkListView lv;
+        private RadioButton rbSummary;
+        private RadioButton rbTimeline;
+        private ComboBox cmbKind;
+        private Label lblTotals;
+        private Label lblStatus;
+        private System.Windows.Forms.Timer timer;
+        private bool isLoading;
+        private string lastSignature = "";
+        private int[] centerColumns = new int[0];
+
+        public LootHistoryForm(Func<Task<List<JsonElement>>> loader, Func<Task<bool>> clearer)
+        {
+            loadLoot = loader;
+            clearLoot = clearer;
+
+            Text = "🎴 การ์ดและรูนที่เก็บได้";
+            ClientSize = new Size(820, 600);
+            MinimumSize = new Size(700, 480);
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = BgColor;
+            ForeColor = Color.White;
+            Font = new Font("Segoe UI", 10f);
+            MaximizeBox = false;
+            MinimizeBox = false;
+
+            var root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 5,
+                Padding = new Padding(18, 12, 18, 14),
+                BackColor = BgColor
+            };
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+            root.Controls.Add(BuildHeader(), 0, 0);
+            root.Controls.Add(BuildToolbar(), 0, 1);
+            root.Controls.Add(BuildList(), 0, 2);
+            root.Controls.Add(BuildTotals(), 0, 3);
+            root.Controls.Add(BuildFooter(), 0, 4);
+            Controls.Add(root);
+
+            Shown += async (s, e) => await LoadAsync(true);
+
+            // รีเฟรชเองทุก 3 วินาทีขณะเปิดอยู่ (อัปเดตตารางเฉพาะเมื่อมีของใหม่)
+            timer = new System.Windows.Forms.Timer { Interval = 3000 };
+            timer.Tick += async (s, e) => await LoadAsync(false);
+            timer.Start();
+            FormClosed += (s, e) => { timer.Stop(); timer.Dispose(); };
+        }
+
+        private Control BuildHeader()
+        {
+            var panel = new Panel { Dock = DockStyle.Fill, BackColor = BgColor };
+            panel.Controls.Add(new Label
+            {
+                Text = "🎴  การ์ดและรูนที่เก็บได้",
+                Font = new Font("Segoe UI Semibold", 16f),
+                ForeColor = Color.White,
+                AutoSize = true,
+                Location = new Point(0, 0)
+            });
+            panel.Controls.Add(new Label
+            {
+                Text = "บันทึกเฉพาะตอน AUTO เปิดอยู่ · เก็บล่าสุด 500 รายการ · ข้อมูลยังอยู่แม้ปิดโปรแกรม",
+                Font = new Font("Segoe UI", 9.5f),
+                ForeColor = MutedText,
+                AutoSize = true,
+                Location = new Point(2, 33)
+            });
+            return panel;
+        }
+
+        private Control BuildToolbar()
+        {
+            var flow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                BackColor = BgColor,
+                Margin = new Padding(0)
+            };
+
+            rbSummary = new RadioButton
+            {
+                Text = "สรุปตามชนิด",
+                Checked = true,
+                AutoSize = true,
+                ForeColor = Color.White,
+                Margin = new Padding(0, 9, 18, 0)
+            };
+            rbTimeline = new RadioButton
+            {
+                Text = "ตามเวลาที่ได้",
+                AutoSize = true,
+                ForeColor = Color.White,
+                Margin = new Padding(0, 9, 24, 0)
+            };
+            rbSummary.CheckedChanged += (s, e) => { if (rbSummary.Checked) Render(); };
+            rbTimeline.CheckedChanged += (s, e) => { if (rbTimeline.Checked) Render(); };
+
+            cmbKind = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = InputColor,
+                ForeColor = Color.White,
+                Width = 170,
+                Margin = new Padding(0, 6, 0, 0)
+            };
+            cmbKind.Items.AddRange(new object[] { "ทั้งการ์ดและรูน", "เฉพาะการ์ด", "เฉพาะรูน" });
+            cmbKind.SelectedIndex = 0;
+            cmbKind.SelectedIndexChanged += (s, e) => Render();
+
+            flow.Controls.Add(rbSummary);
+            flow.Controls.Add(rbTimeline);
+            flow.Controls.Add(cmbKind);
+            return flow;
+        }
+
+        private Control BuildList()
+        {
+            lv = new DarkListView
+            {
+                Dock = DockStyle.Fill,
+                View = View.Details,
+                FullRowSelect = true,
+                MultiSelect = false,
+                HideSelection = false,
+                HeaderStyle = ColumnHeaderStyle.Nonclickable,
+                BackColor = RowA,
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.None,
+                OwnerDraw = true,
+                Font = new Font("Segoe UI", 10.5f),
+                Margin = new Padding(0)
+            };
+            lv.SmallImageList = new ImageList { ImageSize = new Size(1, 28) };
+            lv.DrawColumnHeader += DrawHeader;
+            lv.DrawItem += (s, e) => { };
+            lv.DrawSubItem += DrawCell;
+            lv.Resize += (s, e) => FitLastColumn();
+
+            var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(1), BackColor = Color.FromArgb(58, 63, 78), Margin = new Padding(0) };
+            host.Controls.Add(lv);
+            return host;
+        }
+
+        private Control BuildTotals()
+        {
+            var panel = new Panel { Dock = DockStyle.Fill, BackColor = BgColor, Padding = new Padding(0, 8, 0, 0) };
+            lblTotals = new Label
+            {
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Segoe UI Semibold", 10.5f),
+                ForeColor = Color.White,
+                Text = ""
+            };
+            panel.Controls.Add(lblTotals);
+            return panel;
+        }
+
+        private Control BuildFooter()
+        {
+            var bar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 4,
+                RowCount = 1,
+                BackColor = BgColor,
+                Padding = new Padding(0, 10, 0, 0)
+            };
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
+
+            lblStatus = new Label
+            {
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Segoe UI", 9.5f),
+                ForeColor = MutedText,
+                AutoEllipsis = true
+            };
+
+            var btnRefresh = MakeButton("🔄  รีเฟรช", SelectionColor);
+            btnRefresh.Margin = new Padding(0, 0, 10, 0);
+            btnRefresh.Click += async (s, e) => await LoadAsync(true);
+
+            var btnClear = MakeButton("🗑  ล้างข้อมูล", Color.FromArgb(185, 60, 60));
+            btnClear.Margin = new Padding(0, 0, 10, 0);
+            btnClear.Click += async (s, e) => await ClearAsync();
+
+            var btnClose = MakeButton("ปิด", Color.FromArgb(70, 75, 90));
+            btnClose.Margin = new Padding(0);
+            btnClose.Click += (s, e) => Close();
+            CancelButton = btnClose;
+
+            lblStatus.Cursor = Cursors.Hand;
+            lblStatus.Click += (s, e) =>
+            {
+                try { if (!string.IsNullOrEmpty(lblStatus.Text)) Clipboard.SetText(lblStatus.Text); }
+                catch { }
+            };
+
+            bar.Controls.Add(lblStatus, 0, 0);
+            bar.Controls.Add(btnRefresh, 1, 0);
+            bar.Controls.Add(btnClear, 2, 0);
+            bar.Controls.Add(btnClose, 3, 0);
+            return bar;
+        }
+
+        private static Button MakeButton(string text, Color back)
+        {
+            var b = new Button
+            {
+                Text = text,
+                BackColor = back,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Cursor = Cursors.Hand,
+                Dock = DockStyle.Fill,
+                UseVisualStyleBackColor = false
+            };
+            b.FlatAppearance.BorderSize = 0;
+            return b;
+        }
+
+        // ---------- วาดตารางธีมมืด ----------
+
+        private void DrawHeader(object sender, DrawListViewColumnHeaderEventArgs e)
+        {
+            using (var back = new SolidBrush(Color.FromArgb(44, 48, 62)))
+                e.Graphics.FillRectangle(back, e.Bounds);
+            using (var line = new Pen(Color.FromArgb(70, 76, 94)))
+                e.Graphics.DrawLine(line, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+
+            var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix |
+                        (Array.IndexOf(centerColumns, e.ColumnIndex) >= 0 ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left);
+            TextRenderer.DrawText(e.Graphics, e.Header.Text, headerFont,
+                Rectangle.Inflate(e.Bounds, -8, 0), Color.FromArgb(200, 205, 218), flags);
+        }
+
+        private void DrawCell(object sender, DrawListViewSubItemEventArgs e)
+        {
+            bool selected = e.Item.Selected;
+            Color back = selected ? SelectionColor : (e.ItemIndex % 2 == 0 ? RowA : RowB);
+            using (var brush = new SolidBrush(back))
+                e.Graphics.FillRectangle(brush, e.Bounds);
+
+            Color fore = selected ? Color.White : e.SubItem.ForeColor;
+            var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix |
+                        (Array.IndexOf(centerColumns, e.ColumnIndex) >= 0 ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left);
+            TextRenderer.DrawText(e.Graphics, e.SubItem.Text, lv.Font,
+                Rectangle.Inflate(e.Bounds, -8, 0), fore, flags);
+        }
+
+        private void FitLastColumn()
+        {
+            if (lv == null || lv.Columns.Count < 2) return;
+            int others = 0;
+            for (int i = 0; i < lv.Columns.Count - 1; i++) others += lv.Columns[i].Width;
+            int width = lv.ClientSize.Width - others - 2;
+            if (width > 100) lv.Columns[lv.Columns.Count - 1].Width = width;
+        }
+
+        // ---------- ข้อมูล ----------
+
+        private readonly ToolTip statusTip = new ToolTip();
+
+        private void SetStatus(string text, Color color)
+        {
+            if (lblStatus == null || IsDisposed) return;
+            lblStatus.Text = text;
+            lblStatus.ForeColor = color;
+            statusTip.SetToolTip(lblStatus, text + "\n(คลิกเพื่อคัดลอก)");
+        }
+
+        private static string Str(JsonElement e, string name)
+        {
+            return e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : "";
+        }
+
+        // อ่านตัวเลขแบบไม่โยน error (GetInt32/GetInt64 โยน FormatException ถ้าเป็นทศนิยม/ใหญ่เกิน/เป็นข้อความ)
+        private static double ReadNumber(JsonElement e, string name)
+        {
+            if (e.TryGetProperty(name, out var v))
+            {
+                double d;
+                if (v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out d) && !double.IsNaN(d) && !double.IsInfinity(d))
+                    return d;
+                if (v.ValueKind == JsonValueKind.String &&
+                    double.TryParse(v.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out d))
+                    return d;
+            }
+            return 0;
+        }
+
+        // ชื่อเมธอดของโปรแกรมเราที่เป็นจุดเกิด error (ช่วยหาสาเหตุจากข้อความสั้น ๆ บนหน้าต่าง)
+        private static string ErrorSite(Exception ex)
+        {
+            try
+            {
+                var frames = new System.Diagnostics.StackTrace(ex, false).GetFrames();
+                if (frames == null) return "?";
+                foreach (var f in frames)
+                {
+                    var m = f.GetMethod();
+                    if (m != null && m.DeclaringType != null && m.DeclaringType.Assembly == typeof(LootHistoryForm).Assembly)
+                        return m.DeclaringType.Name + "." + m.Name;
+                }
+            }
+            catch { }
+            return "?";
+        }
+
+        private static string TimeText(long ms)
+        {
+            try { return DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("dd/MM  HH:mm:ss"); }
+            catch { return "-"; }
+        }
+
+        private async Task LoadAsync(bool force)
+        {
+            if (isLoading || IsDisposed) return;
+            isLoading = true;
+            try
+            {
+                var list = await loadLoot();
+                if (IsDisposed) return;
+
+                if (list == null)
+                {
+                    SetStatus("ยังอ่านข้อมูลจากเกมไม่ได้ · เปิด QoL แล้วเข้าเกมก่อน", WarnText);
+                    return;
+                }
+
+                string signature = list.Count + ":" + (list.Count > 0 ? list[0].GetRawText() : "");
+                if (!force && signature == lastSignature) return;
+                lastSignature = signature;
+
+                entries.Clear();
+                int skipped = 0;
+                foreach (var e in list)
+                {
+                    try
+                    {
+                        if (e.ValueKind != JsonValueKind.Object) { skipped++; continue; }
+
+                        double qtyRaw = Math.Round(ReadNumber(e, "quantity"));
+                        double atRaw = Math.Round(ReadNumber(e, "at"));
+                        string id = Str(e, "id");
+                        if (qtyRaw < 1 || qtyRaw > int.MaxValue || string.IsNullOrEmpty(id)) { skipped++; continue; }
+
+                        entries.Add(new LootEntry
+                        {
+                            Id = id,
+                            Name = Str(e, "name"),
+                            Kind = Str(e, "kind") == "rune" ? "rune" : "card",
+                            Map = Str(e, "map"),
+                            Quantity = (int)qtyRaw,
+                            At = atRaw > 0 && atRaw < long.MaxValue ? (long)atRaw : 0
+                        });
+                    }
+                    catch
+                    {
+                        skipped++;
+                    }
+                }
+
+                Render();
+                SetStatus($"อัปเดตล่าสุด {DateTime.Now:HH:mm:ss} · เก็บไว้ {entries.Count} รายการ" +
+                    (skipped > 0 ? $" · ข้าม {skipped} รายการที่อ่านไม่ได้" : ""), skipped > 0 ? WarnText : MutedText);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("✖ " + ex.GetType().Name + ": " + ex.Message + "  [" + ErrorSite(ex) + "]", BadText);
+            }
+            finally
+            {
+                isLoading = false;
+            }
+        }
+
+        private async Task ClearAsync()
+        {
+            if (entries.Count == 0) return;
+            var answer = MessageBox.Show("ล้างประวัติการ์ดและรูนทั้งหมด " + entries.Count + " รายการ?\nย้อนกลับไม่ได้",
+                "ยืนยันการล้างข้อมูล", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (answer != DialogResult.Yes) return;
+
+            try
+            {
+                bool ok = await clearLoot();
+                lastSignature = "";
+                if (!ok) SetStatus("ล้างข้อมูลไม่สำเร็จ", BadText);
+                await LoadAsync(true);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("✖ " + ex.Message, BadText);
+            }
+        }
+
+        private void SetColumns(params string[] titles)
+        {
+            lv.Columns.Clear();
+            int[] widths = rbSummary.Checked
+                ? new[] { 80, 290, 100, 90, 150, 160 }
+                : new[] { 150, 80, 300, 90, 160 };
+            for (int i = 0; i < titles.Length; i++)
+                lv.Columns.Add(titles[i], widths[i]);
+        }
+
+        private void Render()
+        {
+            if (lv == null) return;
+
+            string kind = cmbKind.SelectedIndex == 1 ? "card" : cmbKind.SelectedIndex == 2 ? "rune" : null;
+            IEnumerable<LootEntry> source = entries;
+            if (kind != null) source = source.Where(x => x.Kind == kind);
+
+            lv.BeginUpdate();
+            try
+            {
+                lv.Items.Clear();
+
+                if (rbSummary.Checked)
+                {
+                    centerColumns = new[] { 0, 2, 3 };
+                    SetColumns("ชนิด", "ชื่อ", "จำนวนรวม", "ครั้งที่ได้", "ได้ล่าสุด", "แมพล่าสุด");
+
+                    var groups = source
+                        .GroupBy(x => x.Id)
+                        .Select(g =>
+                        {
+                            var last = g.OrderByDescending(x => x.At).First();
+                            return new { last.Kind, last.Name, last.At, last.Map, Total = g.Sum(x => x.Quantity), Times = g.Count() };
+                        })
+                        .OrderByDescending(x => x.At);
+
+                    foreach (var g in groups)
+                    {
+                        Color kindColor = g.Kind == "rune" ? RuneText : CardText;
+                        var item = new ListViewItem(g.Kind == "rune" ? "รูน" : "การ์ด") { UseItemStyleForSubItems = false };
+                        item.SubItems[0].ForeColor = kindColor;
+                        item.SubItems.Add(g.Name).ForeColor = Color.White;
+                        item.SubItems.Add(g.Total.ToString("N0")).ForeColor = GoodText;
+                        item.SubItems.Add(g.Times.ToString("N0")).ForeColor = MutedText;
+                        item.SubItems.Add(TimeText(g.At)).ForeColor = MutedText;
+                        item.SubItems.Add(g.Map ?? "").ForeColor = MutedText;
+                        lv.Items.Add(item);
+                    }
+                }
+                else
+                {
+                    centerColumns = new[] { 1, 3 };
+                    SetColumns("เวลา", "ชนิด", "ชื่อ", "จำนวน", "แมพ");
+
+                    foreach (var x in source.OrderByDescending(y => y.At))
+                    {
+                        Color kindColor = x.Kind == "rune" ? RuneText : CardText;
+                        var item = new ListViewItem(TimeText(x.At)) { UseItemStyleForSubItems = false };
+                        item.SubItems[0].ForeColor = MutedText;
+                        item.SubItems.Add(x.Kind == "rune" ? "รูน" : "การ์ด").ForeColor = kindColor;
+                        item.SubItems.Add(x.Name).ForeColor = Color.White;
+                        item.SubItems.Add("+" + x.Quantity.ToString("N0")).ForeColor = GoodText;
+                        item.SubItems.Add(x.Map ?? "").ForeColor = MutedText;
+                        lv.Items.Add(item);
+                    }
+                }
+            }
+            finally
+            {
+                lv.EndUpdate();
+            }
+
+            FitLastColumn();
+
+            int cardTotal = entries.Where(x => x.Kind == "card").Sum(x => x.Quantity);
+            int runeTotal = entries.Where(x => x.Kind == "rune").Sum(x => x.Quantity);
+            int cardKinds = entries.Where(x => x.Kind == "card").Select(x => x.Id).Distinct().Count();
+            int runeKinds = entries.Where(x => x.Kind == "rune").Select(x => x.Id).Distinct().Count();
+            lblTotals.Text = entries.Count == 0
+                ? "ยังไม่ได้รับการ์ดหรือรูนระหว่างฟาร์ม"
+                : $"🎴 การ์ด {cardTotal:N0} ใบ ({cardKinds} ชนิด)      🔮 รูน {runeTotal:N0} ชิ้น ({runeKinds} ชนิด)";
         }
     }
 }
