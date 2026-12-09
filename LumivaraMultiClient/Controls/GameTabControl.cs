@@ -86,8 +86,6 @@ namespace LumivaraMultiClient.Controls
             }
         }
 
-        // ไฟล์กลางเดิม (ข้างไฟล์ .exe) ใช้เป็นค่าตั้งต้นครั้งแรกของจอที่ยังไม่มีไฟล์ของตัวเอง
-        private static readonly string LegacyMapCachePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "maps_cache.json");
         private string MapCachePath { get { return Path.Combine(HelperDataPath, "maps_cache.json"); } }
         private List<JsonElement> mapCache = new List<JsonElement>();
         private bool mapCacheLoaded;
@@ -101,10 +99,9 @@ namespace LumivaraMultiClient.Controls
                     mapCacheLoaded = true;
                     try
                     {
-                        string path = File.Exists(MapCachePath) ? MapCachePath : LegacyMapCachePath;
-                        if (File.Exists(path))
+                        if (File.Exists(MapCachePath))
                         {
-                            using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
+                            using (var doc = JsonDocument.Parse(File.ReadAllText(MapCachePath)))
                             {
                                 if (doc.RootElement.ValueKind == JsonValueKind.Array)
                                 {
@@ -115,6 +112,7 @@ namespace LumivaraMultiClient.Controls
                                 }
                             }
                         }
+                       
                     }
                     catch { }
                 }

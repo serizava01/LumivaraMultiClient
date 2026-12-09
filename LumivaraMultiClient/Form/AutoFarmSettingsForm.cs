@@ -54,10 +54,10 @@ namespace LumivaraMultiClient.Forms
                     if (root.ValueKind != JsonValueKind.Object) return;
 
                     // ช่วงค่าเท่ากับช่องกรอกในหน้าต่าง (กันไฟล์ถูกแก้มือแล้วค่าหลุดช่วง)
-                    lastSellPct = ReadInt(root, "sellAtWeightPct", lastSellPct, 30, 95);
-                    lastRepairPct = ReadInt(root, "repairAtDurabilityPct", lastRepairPct, 5, 50);
+                    lastSellPct = ReadInt(root, "sellAtWeightPct", lastSellPct, 0, 95);
+                    lastRepairPct = ReadInt(root, "repairAtDurabilityPct", lastRepairPct, 0, 50);
                     lastLowHpPct = ReadInt(root, "lowHpPct", lastLowHpPct, 0, 90);
-                    lastStandUpHpPct = ReadInt(root, "standUpHpPct", lastStandUpHpPct, 40, 100);
+                    lastStandUpHpPct = ReadInt(root, "standUpHpPct", lastStandUpHpPct, 0, 100);
                     if (root.TryGetProperty("lastMapName", out var map) && map.ValueKind == JsonValueKind.String)
                         lastMapName = map.GetString() ?? "";
                 }
@@ -465,12 +465,11 @@ namespace LumivaraMultiClient.Forms
             inner.RowStyles.Add(new RowStyle(SizeType.Percent, 22));
             inner.RowStyles.Add(new RowStyle(SizeType.Percent, 12));
 
-            numSellWeight = MakeNumber(30, 95, Math.Min(95, Math.Max(30, lastSellPct)));
-            numRepairDur = MakeNumber(5, 50, Math.Min(50, Math.Max(5, lastRepairPct)));
+            numSellWeight = MakeNumber(20, 95, Math.Min(95, Math.Max(20, lastSellPct)));
+            numRepairDur = MakeNumber(0, 50, Math.Min(50, Math.Max(0, lastRepairPct)));
             numLowHp = MakeNumber(0, 90, Math.Min(90, Math.Max(0, lastLowHpPct)));
-            numStandUpHp = MakeNumber(40, 100, Math.Min(100, Math.Max(40, lastStandUpHpPct)));
+            numStandUpHp = MakeNumber(0, 100, Math.Min(100, Math.Max(0, lastStandUpHpPct)));
 
-            // บันทึกลงไฟล์ทันทีที่แก้ค่า (ไม่ต้องกดเริ่มก่อน)
             EventHandler persist = (s, e) =>
             {
                 lastSellPct = (int)numSellWeight.Value;

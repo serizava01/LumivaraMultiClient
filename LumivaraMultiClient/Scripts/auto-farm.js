@@ -36,7 +36,7 @@
         checkIntervalMs: 5000,
         actionTimeoutMs: 30000
     };
-
+    let IsprinMess = false;
     // =========================================================
     // DOM & Click Helpers
     // =========================================================
@@ -742,7 +742,6 @@
         return Number.isFinite(v) ? Math.min(100, Math.max(1, v)) : 100;
     }
 
-    // รอจนเลือดถึงเกณฑ์ที่ตั้งไว้ (ไม่ต้องเต็ม 100% เพราะพาสซิฟบางตัวทำให้เลือดลดตลอดเวลา)
     async function waitHpFull(label, maxMs = 90000) {
         const end = performance.now() + maxMs;
         for (; ;) {
@@ -833,7 +832,6 @@
                     outcome = 'refused';
                 }
             }
-            // inCamp() ใช้ยืนยันได้เฉพาะเมื่อปลายทางคือแคมป์ (ถ้าวาร์ปจากแคมป์ไปแมพอื่นแล้วยังอยู่แคมป์ = ยังไม่สำเร็จ)
             if (outcome === 'arrived' || (id === 'camp' && inCamp())) { await pause(600); return true; }
             log(`วาร์ปรอบ ${round}/${WARP_ROUNDS} ไม่สำเร็จ (${outcome})`);
             if (round < WARP_ROUNDS) await pause(outcome === 'temporary-refusal' ? 3000 : 2000);
@@ -864,9 +862,6 @@
         throw new Error('ยังยืนยันว่าเดินถึง ' + target.name + ' ไม่ได้ (map=' + gameMapId() + ')');
     }
 
-    // ---- ทางลัด: แมพที่วาร์ปตรงไม่ได้ -> หาแมพใกล้เคียงที่วาร์ปได้ แล้วเดินต่อ ----
-    // ข้อมูลจากเกมโดยตรง (เหมือน travel.js): self.econ.visited[id] = เคยไปแล้ว · self.travel.costs[id] = ค่าวาร์ป
-    // และ NC.MapRoute.pathTo(จาก, ถึง) = รายการแมพที่ต้องเดินผ่าน
     function warpTable() {
         const self = window.NC?.OnlineWorld?.snap?.self;
         const visited = self?.econ?.visited, costs = self?.travel?.costs;
@@ -879,7 +874,6 @@
             ? steps.length - 1 : null;
     }
 
-    // วาร์ปตรงไปแมพนี้ได้ไหม (อ่านสถานะสด ๆ จากเกม · null = เกมยังไม่ให้ข้อมูล)
     function liveWarp(id) {
         const table = warpTable();
         if (!table) return null;
@@ -887,7 +881,6 @@
         return { unlocked: !!table.visited[id] && Number.isFinite(fare) && fare >= 0, fare };
     }
 
-    // แมพที่วาร์ปได้และใกล้เป้าหมายที่สุด (นับจำนวนแมพที่ต้องเดินต่อ) · null ถ้าไม่มีทางลัดที่ดีกว่าเดินจากที่ยืนอยู่
     function findWarpHub(targetId) {
         const nc = window.NC, table = warpTable();
         if (!table || typeof nc?.MapRoute?.pathTo !== 'function') return null;
@@ -912,7 +905,6 @@
         return best;
     }
 
-    // ข้อมูลแมพ (ภูมิภาค/เส้นทางแม่) ของแมพทางลัด เพื่อใช้ fallback ผ่านหน้าต่างแผนที่ได้
     function hubTarget(hub) {
         const nc = window.NC;
         const path = [hub.id];
@@ -924,8 +916,6 @@
         return { name: hub.name, mapId: hub.id, path, regionId: nc?.MapWin?.regOf?.(path[0]) };
     }
 
-    // ---- อัปเดตสถานะวาร์ปของแมพที่สแกนเก็บไว้ จากสถานะเกมโดยตรง (ไม่เปิดแผนที่ ไม่คลิกอะไร · เสี้ยววินาที) ----
-    // รับรายการแมพจากผลสแกนเดิม แล้วคืนสำเนาที่แก้เฉพาะฟิลด์วาร์ป/ทางลัด · ส่วนเลเวล/EXP/ความเหมาะสมคงค่าจากการสแกนเต็ม
     function refreshMaps(maps) {
         const table = warpTable();
         if (!table || !Array.isArray(maps)) return { ok: false, maps: [] };
@@ -947,15 +937,12 @@
         return { ok: true, maps: updated };
     }
 
-    // ---- ไปยังแมพ: วาร์ปตรง -> (ไม่ได้) วาร์ปไปแมพทางลัดแล้วเดินต่อ -> (ไม่มี) เดินจากที่ยืนอยู่ ----
     async function goToMap(target, { allowWarp = true, requireFullHp = true } = {}) {
         const id = target.mapId || target.path?.[target.path.length - 1];
         if (gameMapId() === id || (id === 'camp' && inCamp())) return;
 
         if (allowWarp) {
-            // ตัดสินจากสถานะสดของเกมก่อน (ถ้ายังไม่มีข้อมูลค่อยใช้ผลสแกน)
             const live = liveWarp(id);
-            // กลับแคมป์ลองวาร์ปเสมอ (ถ้าเกมไม่ให้ก็มีรอบลองซ้ำแล้วเดินแทน) · แมพอื่นดูสถานะสดก่อน แล้วค่อยใช้ผลสแกน
             const warpable = id === 'camp' ? true : (live ? live.unlocked : target.canWarp !== false);
 
             if (warpable) {
@@ -977,9 +964,7 @@
         await walkToMap(target, id);
     }
 
-    // ---- ปุ่ม "พักฟื้น" (button[data-a="rest"]) เมื่ออยู่ในแคมป์ ----
     function findSitButton() {
-        // เกมมีปุ่ม data-a="rest" 2 ตัว (ตัวแรก display:none) ต้องเลือกตัวที่มองเห็นอยู่
         const restBtn = vis('#sq button[data-a="rest"]') || vis('button[data-a="rest"]');
         if (restBtn && !restBtn.disabled && restBtn.getAttribute('aria-disabled') !== 'true') {
             return restBtn;
@@ -997,16 +982,25 @@
         });
     }
 
-    // เกมเก็บสถานะนั่งไว้ที่ NC.game.player.sit (true = นั่ง, false = ยืน)
-    const sitStateReliable = () => typeof window.NC?.game?.player?.sit === 'boolean' || typeof window.NC?.game?.player?.anim?.base === 'string';
+    const sitStateReliable = () =>
+        typeof window.NC?.game?.player?.sit === 'boolean' ||
+        typeof window.NC?.game?.player?.anim?.base === 'string';
 
     function isSittingState() {
-        const baseAnim = String(window.NC?.game?.player?.anim?.base || '').toLowerCase();
-        if (baseAnim === 'sit' || baseAnim === 'rest') return true;
-        const sit = window.NC?.game?.player?.sit;
-        if (typeof sit === 'boolean') return sit;
-        const restBtn = queryFirstAcrossDocs('#sq button[data-a="rest"], button[data-a="rest"]');
+        const player = window.NC?.game?.player;
+        if (player) {
+            if (typeof player.sit === 'boolean') return player.sit;
+            const baseAnim = String(player.anim?.base || '').toLowerCase();
+            if (baseAnim === 'sit' || baseAnim === 'rest') return true;
+            if (['sitting', 'resting', 'seated', 'isSitting', 'isResting'].some(k => player[k] === true || player[k] === 1)) {
+                return true;
+            }
+        }
+
+        const restBtn = vis('#sq button[data-a="rest"]') || vis('button[data-a="rest"]');
         if (restBtn) {
+            const btnText = (restBtn.innerText || restBtn.textContent || restBtn.getAttribute('aria-label') || '').trim();
+            if (/^(?:ลุก|Stand|ยืน|Cancel Rest)/i.test(btnText)) return true;
             if (
                 restBtn.classList.contains('on') ||
                 restBtn.classList.contains('active') ||
@@ -1017,38 +1011,38 @@
                 return true;
             }
         }
-        const player = window.NC?.game?.player;
-        if (player && ['sit', 'sitting', 'resting', 'seated', 'isSitting', 'isResting'].some(k => player[k] === true || player[k] === 1)) return true;
+
         return Boolean(queryFirstAcrossDocs('#sq [data-f="sit"].on, #sq .sitting, [data-sitting="true"]'));
     }
 
     let lastSitPress = 0;
     async function tryPressSit() {
         if (isSittingState()) return true;
-        // ปุ่มนี้สลับ นั่ง/ลุก · ถ้าอ่านสถานะจากหน้าจอไม่ได้ การกดซ้ำถี่ ๆ จะทำให้ลุกก่อนเลือดถึงเกณฑ์
-        if (performance.now() - lastSitPress < (sitStateReliable() ? 3000 : 15000)) return true;
+
+        const cooldown = sitStateReliable() ? 1200 : 6000;
+        if (performance.now() - lastSitPress < cooldown) return false;
+
         const btn = findSitButton();
         if (!btn) return false;
+
         const label = (btn.getAttribute('aria-label') || btn.title || btn.innerText || 'พักฟื้น').trim();
-        log('กดปุ่มนั่งฟื้นพลัง: ' + label);
+        log('ตรวจพบว่ายังไม่ได้นั่ง · กดปุ่มนั่งพักฟื้น: ' + label);
         press(btn, 'กดปุ่มพักฟื้นไม่ได้');
         lastSitPress = performance.now();
-        await pause(300);
-        return true;
+        await pause(400);
+        return isSittingState();
     }
 
-    // ลุกขึ้นเมื่อเลือดถึงเกณฑ์ (ทำเฉพาะเมื่ออ่านออกว่ากำลังนั่งอยู่จริง ไม่งั้นการกดจะกลายเป็นนั่งซ้ำ)
     async function tryStandUp() {
         if (!isSittingState()) return;
         const btn = findSitButton();
         if (!btn) return;
-        log('เลือดถึงเกณฑ์แล้ว · ลุกขึ้น');
+        log('เลือดถึงเกณฑ์แล้ว · กดลุกขึ้น');
         press(btn, 'กดลุกไม่ได้');
         lastSitPress = performance.now();
         await pause(300);
     }
 
-    // ---- กลับแคมป์ทันทีเมื่อเลือดต่ำกว่า % แล้วกดปุ่มพักฟื้น ----
     async function lowHpTrip(farmTarget) {
         const pct = Math.round(getHpPct());
         const lowPct = Number(CONFIG.lowHpPct);
@@ -1062,21 +1056,23 @@
             await goToMap(CAMP_TARGET, { allowWarp: true, requireFullHp: false });
         }
 
+        await pause(400);
         await tryPressSit();
 
         const deadline = performance.now() + 120000;
-        let nextSitTry = performance.now() + 3000;
         let reached = false;
         while (performance.now() < deadline) {
             checkRun();
             const curPct = getHpPct();
             if (curPct >= standPct || curPct >= 99.9) { reached = true; break; }
-            if (performance.now() >= nextSitTry) {
+
+            if (!isSittingState()) {
                 await tryPressSit();
-                nextSitTry = performance.now() + (sitStateReliable() ? 1500 : 4000);
             }
+
             const hpTxt = vis('#sq [data-f="hpt"]')?.textContent.trim() || `${Math.round(curPct)}%`;
-            updateStatus(`อยู่ในแคมป์ (พักฟื้น) · HP ${hpTxt} · ลุกที่ ${standPct}%`);
+            const sitTxt = isSittingState() ? 'กำลังนั่งพักฟื้น' : 'กำลังกดนั่ง...';
+            updateStatus(`อยู่ในแคมป์ (${sitTxt}) · HP ${hpTxt} · ลุกที่ ${standPct}%`);
             await pause(500);
         }
 
@@ -1112,9 +1108,9 @@
         await runWait(() => !gameWin('auto'), 2500, 'ปิดหน้าต่าง Auto Farm ไม่สำเร็จ');
     }
 
-    // ---- เดินไปหาลุงโกโก้ก่อน แล้วค่อยกดปุ่มขายวัสดุทั้งหมด ----
     const readNum = s => { const n = Number(String(s ?? '').replaceAll(',', '')); return Number.isFinite(n) ? n : null; };
     const shopWin = () => gameWin('shop');
+    let noSalePauseUntil = 0;
 
     async function walkToUncleCoco(shop) {
         const walkCocoBtn = () => {
@@ -1146,51 +1142,78 @@
             await goToMap(CAMP_TARGET, { requireFullHp: false });
         }
 
+        await walkToNpc(NPC_SPOTS.coco);
+
         updateStatus('กำลังเปิดหน้าร้านลุงโกโก้');
-        const shop = await openGameWindow('B', 'shop');
+        let shop = await openGameWindow('B', 'shop');
         const sellTab = vis('button[data-tab="sell"]', shop);
         if (sellTab && !sellTab.classList.contains('on')) {
             press(sellTab, 'เปิดแท็บขายไม่ได้');
-            await pause(300);
+            await pause(400);
         }
 
         await walkToUncleCoco(shop);
 
-        const shopReady = await openGameWindow('B', 'shop');
-        const sellTabReady = vis('button[data-tab="sell"]', shopReady);
+        shop = await openGameWindow('B', 'shop');
+        const sellTabReady = vis('button[data-tab="sell"]', shop);
         if (sellTabReady && !sellTabReady.classList.contains('on')) {
             press(sellTabReady, 'เปิดแท็บขายไม่ได้');
-            await pause(250);
+            await pause(350);
         }
 
         const sellAll = () => {
-            const s = shopWin();
+            const s = shopWin() || gameWin('shopbag') || gameWin('store');
             return s && vis('button[data-sellall="1"], button[data-sellall]', s);
         };
-        const amountOf = b => readNum(b?.innerText.match(/([\d,]+)\s*$/)?.[1]);
+        const amountOf = b => {
+            const txt = (b?.innerText || b?.textContent || '').replace(/\s+/g, ' ').trim();
+            const matches = [...txt.matchAll(/([\d,]+)/g)];
+            if (!matches.length) return 0;
+            return readNum(matches[matches.length - 1][1]) ?? 0;
+        };
 
         const sale = await runWait(() => {
             const b = sellAll();
             return b && !b.disabled && b;
         }, 60000, 'ปุ่มขายวัสดุทั้งหมดยังไม่พร้อมใช้งาน', 300);
 
-        const amount = amountOf(sale);
-        if (!amount) throw new Error('ร้านแสดงยอดขายเป็น 0 กรุณาตรวจวัสดุหรือฝากของในคลัง');
+        let amount = amountOf(sale);
+        const waitAmtDeadline = performance.now() + 2000;
+        while (amount <= 0 && performance.now() < waitAmtDeadline) {
+            await pause(250);
+            const cur = sellAll() || sale;
+            amount = amountOf(cur);
+        }
+
+        const saleBtn = sellAll() || sale;
+        if (!amount || amount <= 0) {
+            for (const key of SHOP_KEYS) { if (gameWin(key)) closeGameWindow(key); }
+            noSalePauseUntil = performance.now() + 60000;
+            log('ยอดขายเป็น 0 (น้ำหนัก ' + Math.round(getWeight()) + '%) — ของที่ทำให้น้ำหนักเต็มขายไม่ได้ · พักรอบขาย 60 วิ');
+            updateStatus('น้ำหนักเต็มจากของที่ขายไม่ได้ · รอ 60 วิ');
+            await pause(60000);
+            return;
+        }
 
         const before = getWeight();
         updateStatus('กำลังกดขายวัสดุทั้งหมด (' + amount.toLocaleString() + ' เหรียญ)');
-        press(sale, 'กดปุ่มขายวัสดุทั้งหมดไม่ได้');
+        press(saleBtn, 'กดปุ่มขายวัสดุทั้งหมดไม่ได้');
+        await pause(250);
 
-        const confirm = await runWait(() => {
-            const b = sellAll();
-            return b && !b.disabled && /Press again|กดอีกครั้ง|กดซ้ำ/i.test(b.innerText) && amountOf(b) === amount && b;
-        }, 2000, 'เกมไม่แสดงปุ่มยืนยันการขาย', 60);
-        press(confirm, 'ยืนยันการขายวัสดุทั้งหมดไม่ได้');
+        const confirmBtn = sellAll();
+        if (confirmBtn && !confirmBtn.disabled) {
+            const confirmText = (confirmBtn.innerText || confirmBtn.textContent || '').replace(/\s+/g, ' ').trim();
+            if (/press again|กดอีกครั้ง|กดซ้ำ|confirm|ยืนยัน/i.test(confirmText) || confirmBtn === saleBtn) {
+                log('กดยืนยันการขาย: "' + confirmText + '"');
+                press(confirmBtn, 'ยืนยันการขายวัสดุทั้งหมดไม่ได้');
+            }
+        }
 
-        await runWait(() => getWeight() < before, 7000, 'ยังยืนยันไม่ได้ว่าน้ำหนักลดหลังขาย', 150);
+        await runWait(() => getWeight() < before, 8000, 'น้ำหนักยังไม่ลดหลังกดขาย (ก่อนขาย ' + before.toFixed(1) + '% · ปัจจุบัน ' + getWeight().toFixed(1) + '%)', 200);
 
         for (const key of SHOP_KEYS) { if (gameWin(key)) closeGameWindow(key); }
         await runWait(() => !SHOP_KEYS.some(gameWin), 4000, 'ปิดหน้าร้านไม่สำเร็จ', 250);
+        noSalePauseUntil = 0;
         log('ขายวัสดุทั้งหมดเสร็จ น้ำหนัก ' + Math.round(getWeight()) + '%');
 
         if (getWeight() >= CONFIG.sellAtWeightPct) {
@@ -1198,10 +1221,6 @@
         }
     }
 
-    // ---- ซ่อมอุปกรณ์ที่ช่างตีเหล็กในค่าย ----
-    // อ่านความทนทานอาวุธจากข้อความเตือนของเกม (รองรับทั้งไทยและอังกฤษ) · null = เกมไม่ได้แสดงเตือนอยู่
-    //   ไทย: "อาวุธ ทน 19%"   อังกฤษ: "Weapon durability 19%"
-    // เดินดูเฉพาะ text node (ไม่บังคับ layout) แล้วเช็กว่าองค์ประกอบนั้นมองเห็นอยู่
     const DURABILITY_TEXT = /(?:Weapon durability|อาวุธ\s*ทน(?:ทาน)?)\s*[:：]?\s*(\d{1,3})\s*%/i;
     function readWeaponDurabilityWarning() {
         const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -1219,9 +1238,6 @@
         return null;
     }
 
-    // ความทนทานของอุปกรณ์แต่ละชิ้น (เปอร์เซ็นต์) จากข้อมูลตัวละครของเกมโดยตรง
-    //   NC.OnlineWorld.snap.self.dur = { weapon: 17, top: 98, pants: 98 }  (มีเฉพาะชิ้นที่มีความทนทาน)
-    // ถ้าเกมยังไม่ส่งข้อมูลนี้ ใช้กล่องเตือนอาวุธบนจอแทน (ได้เฉพาะอาวุธ และเฉพาะตอนที่เกมเตือน)
     const DUR_SLOT_NAMES = {
         weapon: 'อาวุธ', top: 'เสื้อ', pants: 'กางเกง', shield: 'โล่', robe: 'เสื้อคลุม',
         cape: 'ผ้าคลุม', hat: 'หมวก', glasses: 'แว่น', acc1: 'เครื่องประดับ 1', acc2: 'เครื่องประดับ 2'
@@ -1256,15 +1272,11 @@
         return slots.map(slot => `${DUR_SLOT_NAMES[slot] || slot} ${Math.round(gear[slot])}%`).join(' · ');
     }
 
-    // อุปกรณ์ชิ้นใดชิ้นหนึ่งเหลือความทนทานถึงเกณฑ์ที่ตั้ง -> ต้องซ่อม
     function gearDurabilityLow() {
         const lowest = gearDurabilityMin();
         return lowest !== null && lowest <= CONFIG.repairAtDurabilityPct;
     }
 
-    // ---- ซ่อนหน้าต่างเกมที่สคริปต์เปิดเอง (ร้านค้า/ซ่อมของ) ไม่ให้เห็นบนจอ ----
-    // ใช้ MutationObserver ซ่อนตั้งแต่ที่หน้าต่างโผล่ใน DOM (ก่อนเบราว์เซอร์วาดเฟรมแรก) จึงไม่กะพริบ
-    // ซ่อนด้วย opacity:0 + pointer-events:none เท่านั้น ปุ่มข้างในยังถูกสคริปต์กดได้ตามปกติ
     function startHidingWindows(keys) {
         const selector = keys.map(k => `#sq [data-sq="${k}"]`).join(',');
         const apply = () => {
@@ -1296,7 +1308,41 @@
         finally { if (stop) stop(); }
     }
 
-    // ยิงคำสั่ง {"action":"repair"} ตรงเข้า OnlineWorld โดยไม่ต้องเปิดหน้าต่างงานฝีมือ
+    const NPC_SPOTS = {
+        smith: { map: 'camp', x: 2655, y: 2986, r: 150, name: 'ป๋าหมูหริ่ง' },
+        coco: { map: 'camp', x: 1604, y: 2652, r: 150, name: 'ลุงโกโก้' }
+    };
+
+    function npcDistance(spot) {
+        const p = window.NC?.game?.player;
+        return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? Math.hypot(p.x - spot.x, p.y - spot.y) : Infinity;
+    }
+
+    async function walkToNpc(spot) {
+        const nc = window.NC, game = nc?.game, travel = nc?.Travel;
+        if (!game || typeof travel?.go !== 'function' || game.mapId !== spot.map) return false;
+        if (npcDistance(spot) <= spot.r) return true;
+        if (game.warping || game.hold || game.paused) return false;
+
+        updateStatus('กำลังเดินไปหา ' + spot.name);
+        const target = { ...spot };
+        if (!travel.go(game, target)) return false;
+
+        let arrived = false;
+        try {
+            const deadline = performance.now() + 45000;
+            while (performance.now() < deadline) {
+                checkRun();
+                if (npcDistance(spot) <= spot.r) { arrived = true; break; }
+                await sleep(200);
+            }
+        } finally {
+            if (!arrived) { try { if (travel.target === target) travel.stop(''); } catch (_) { } }
+        }
+        if (arrived) await pause(300);
+        return arrived;
+    }
+
     async function sendDirectRepair() {
         const world = window.NC?.OnlineWorld;
         if (!world || typeof world.send !== 'function') return false;
@@ -1331,25 +1377,26 @@
         }
 
         updateStatus('กำลังซ่อมอุปกรณ์');
+        const reachedSmith = await walkToNpc(NPC_SPOTS.smith);
+        log('เดินไปหาช่างตีเหล็ก: ' + (reachedSmith ? 'ถึงแล้ว' : 'ยังไม่ถึง/ไม่เข้าเงื่อนไขระยะ'));
+
         const sent = await sendDirectRepair();
-        if (sent) {
+        if (sent && (reachedSmith || gearDurabilityMin() !== null)) {
             try {
-                // รอให้ข้อมูลความทนทานของเกมอัปเดต (ถ้าเกมไม่ส่งข้อมูลนี้ gearDurabilityLow() จะเป็น false ทันที)
-                await runWait(() => !gearDurabilityLow(), 3000, 'ความทนทานยังไม่เพิ่ม', 200);
+                await runWait(() => !gearDurabilityLow(), 5000, 'ความทนทานยังไม่เพิ่ม', 250);
                 log('ซ่อมอุปกรณ์ทั้งหมดสำเร็จ ({"action":"repair"}) · ความทนทานต่ำสุด ' + (gearDurabilityMin() ?? '-') + '%');
                 return;
             } catch (e) {
                 if (e instanceof StopFarm) throw e;
-                log('ส่งคำสั่งซ่อมตรงแล้วความทนทานยังไม่เพิ่ม · ใช้วิธีเดินไปหาช่างแทน');
+                log('ส่งคำสั่งซ่อมตรงแล้วความทนทานยังไม่เปลี่ยน · ลองผ่านหน้าต่างซ่อมของ');
             }
         }
 
-        // Fallback: เปิดหน้าต่างงานฝีมือแบบซ่อน (opacity: 0) แล้วกดปุ่มเดินหาป๋าหมูหริ่ง (data-durwalk="1") + ซ่อมทั้งหมด (data-durfix="1")
         const craft = () => gameWin('craft');
         const ctl = sel => { const w = craft(); return w && vis(sel, w); };
         const repairAll = () => ctl('button[data-durfix="1"]');
         const walkSmith = () => ctl('button[data-durwalk="1"]');
-        const nothing = b => /^(?:Nothing to repair|ไม่มีของต้องซ่อม|ซ่อมครบแล้ว)$/i.test((b?.innerText || '').trim());
+        const nothing = b => /^(?:Nothing to repair|ไม่มีของต้องซ่อม|ซ่อมครบแล้ว)$/i.test(((b?.innerText || b?.textContent) || '').trim());
 
         const hideCraft = () => {
             const w = craft();
@@ -1368,11 +1415,11 @@
             hideCraft();
         }
 
-        let button = await runWait(() => { hideCraft(); return repairAll(); }, 2500, 'เกมยังไม่แสดงรายการซ่อม', 100);
+        let button = await runWait(() => { hideCraft(); return repairAll(); }, 3500, 'เกมยังไม่แสดงรายการซ่อม', 150);
         const walk = walkSmith();
         if (walk && !nothing(button)) {
             updateStatus('กำลังเดินไปหาป๋าหมูหริ่ง...');
-            log('กดปุ่ม: ' + (walk.innerText || '').trim());
+            log('กดปุ่ม: ' + ((walk.innerText || walk.textContent) || '').trim());
             press(walk, 'เดินไปหาป๋าหมูหริ่งไม่ได้');
             button = await runWait(() => {
                 hideCraft();
@@ -1382,23 +1429,24 @@
 
         hideCraft();
         if (!nothing(button)) {
-            const txt = (button.innerText || '').replace(/\s+/g, ' ').trim();
-            const quote = txt.match(/^(?:Repair all|ซ่อมทั้งหมด)\s*·\s*(\d+)\s+(?:items?|ชิ้น)\s*·\s*([\d,]+)\s+(?:coins?|เหรียญ)$/i);
-            if (!quote || !Number(quote[1])) throw new Error('อ่านจำนวนอุปกรณ์หรือราคาซ่อมไม่ได้: ' + txt);
-            log('ซ่อม ' + quote[1] + ' ชิ้น · ' + quote[2] + ' เหรียญ');
+            const txt = ((button.innerText || button.textContent) || '').replace(/\s+/g, ' ').trim();
+            const nums = [...txt.matchAll(/[\d,]+/g)].map(m => readNum(m[0])).filter(n => n !== null);
+            const itemCount = nums.length >= 2 ? nums[0] : (nums[0] ?? 0);
+            const cost = nums.length >= 2 ? nums[1] : (nums[1] ?? 0);
+            log('กดซ่อม: "' + txt + '" (ชิ้น: ' + itemCount + ' · ราคา: ' + cost + ')');
             press(button, 'กดซ่อมทั้งหมดไม่ได้');
             await runWait(() => {
                 hideCraft();
                 const cur = repairAll();
-                return !cur || cur.disabled || nothing(cur);
-            }, 7000, 'ยังยืนยันว่าซ่อมครบไม่ได้', 150);
+                return !cur || cur.disabled || nothing(cur) || !gearDurabilityLow();
+            }, 8000, 'ยังยืนยันว่าซ่อมครบไม่ได้', 200);
         }
 
         closeGameWindow('craft');
         await runWait(() => !craft(), 3000, 'ปิดหน้าซ่อมของไม่สำเร็จ', 250);
+        log('จบรอบซ่อม · ความทนทานต่ำสุด ' + (gearDurabilityMin() ?? '-') + '%');
     }
 
-    // ---- ฟื้นตัวละคร (Return to Camp) ----
     async function revive() {
         updateStatus('ตัวละครล้ม · กำลังกลับค่าย');
         const readyAgain = () => !isDead() && !!hudAuto() && gameMapId() !== null;
@@ -1414,7 +1462,6 @@
         throw new Error('ยังฟื้นตัวละครไม่สำเร็จ');
     }
 
-    // ---- ลูปหลัก ----
     async function farmLoop(token, target) {
         let failures = 0;
         while (STATE.running && STATE.runToken === token) {
@@ -1422,7 +1469,7 @@
                 checkRun();
                 if (!hudAuto() || gameMapId() === null) { updateStatus('รอเข้าเกม...'); await pause(1000); continue; }
 
-                const weightHit = getWeight() >= CONFIG.sellAtWeightPct || !!weightPrompt();
+                const weightHit = (getWeight() >= CONFIG.sellAtWeightPct || !!weightPrompt()) && performance.now() >= noSalePauseUntil;
                 if (weightHit) { await sellTrip(); failures = 0; continue; }
                 if (isHpLow()) { await lowHpTrip(target); failures = 0; continue; }
                 if (gearDurabilityLow()) { await repairTrip(); failures = 0; continue; }
@@ -1455,7 +1502,6 @@
         if (STATE.runToken === token) { STATE.running = false; updateStatus('หยุดทำงาน'); }
     }
 
-    // ---- ส่งน้ำหนัก/ความทนทานไปแสดงบนแถบเหนือหน้าต่างเกม ----
     function readStats() {
         const wt = vis('#sq [data-f="wt"]')?.textContent.replaceAll(',', '').match(/(\d+)\s*\/\s*(\d+)/);
         const gear = readGearDurability();
@@ -1481,11 +1527,6 @@
         }, 2000);
     }
 
-    // =========================================================
-    // Loot log: บันทึกการ์ด/รูนที่ได้ระหว่างฟาร์ม
-    // ดักจาก NC.GainFeed.row เหมือน farm-loot-page.js ของตัวดั้งเดิม · บันทึกเฉพาะตอน AUTO เปิดอยู่
-    //   key "g:m:bl_card_*" / "g:m:bl_rune_*"  และ  "g:r:<id>:<n>" (รูน)
-    // =========================================================
     const LOOT_KEY = 'autofarm.loot.v1';
     const LOOT_LIMIT = 500;
 
@@ -1520,7 +1561,6 @@
         try { localStorage.setItem(LOOT_KEY, JSON.stringify(lootLog)); } catch (_) { }
     }
 
-    // ครอบ NC.GainFeed.row ครั้งเดียว (เรียกซ้ำได้ ไม่ซ้อนทับ) · เกมทำงานเหมือนเดิมเสมอ แม้ส่วนบันทึกจะพัง
     function installLootHook() {
         const feed = window.NC?.GainFeed;
         const original = feed?.row;
@@ -1542,18 +1582,13 @@
         return true;
     }
 
-    // =========================================================
-    // Public API
-    // =========================================================
     window.AutoFarm = {
         scanMaps: function (options) {
             return scanMaps(options);
         },
-        // อัปเดตสถานะวาร์ป/ทางลัดจากสถานะเกมทันที (ไม่ต้องสแกนเต็ม)
         refreshMaps: function (maps) {
             return refreshMaps(maps);
         },
-        // การ์ด/รูนที่เก็บได้ระหว่างฟาร์ม (ใหม่สุดก่อน)
         getLoot: function () {
             installLootHook();
             return lootLog.slice();
@@ -1603,5 +1638,5 @@
     };
 
     try { installLootHook(); } catch (_) { }
-    log('AutoFarm v1.18 พร้อมใช้งาน');
+    log('AutoFarm v1.19 พร้อมใช้งาน');
 })();

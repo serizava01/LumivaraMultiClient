@@ -810,9 +810,18 @@ namespace LumivaraMultiClient.Forms
             var gc = runningClients[selectedProfileId];
             return await gc.ScanMapsAsync();
         }
+        private void  FiledelteXml()
+        { 
+            string folderpath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory);
+            string[] XmlFilepath = Directory.GetFiles(folderpath, "*.xml");
+            foreach (var item in XmlFilepath)
+            {
+                File.Delete(item);
+            }
+        }
         private void MainForm_Load(object sender, EventArgs e)
         {
-
+            FiledelteXml();
 
         }
     }
